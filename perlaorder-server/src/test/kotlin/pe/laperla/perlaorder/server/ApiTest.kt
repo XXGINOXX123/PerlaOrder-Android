@@ -29,6 +29,9 @@ import pe.laperla.perlaorder.server.config.JwtConfig
 import pe.laperla.perlaorder.server.pedidos.PedidoCrearRequest
 import pe.laperla.perlaorder.server.pedidos.PedidoDto
 import pe.laperla.perlaorder.server.pedidos.PedidoItemRequest
+import pe.laperla.perlaorder.server.pedidos.PedidoAmpliacionRequest
+import pe.laperla.perlaorder.server.pedidos.EstadoPedidoRequest
+import pe.laperla.perlaorder.server.db.EstadoPedido
 import pe.laperla.perlaorder.server.plugins.JsonApi
 import java.nio.file.Files
 import java.time.Clock
@@ -165,6 +168,86 @@ class ApiTest {
         )
         assertEquals(HttpStatusCode.Conflict, respuesta.status)
         assertEquals("PLATOS_NO_DISPONIBLES", respuesta.body<ApiError>().codigo)
+    }
+
+    @Test
+    fun `extras se agregan una vez, conservan servido y no admiten pagados`() = testApplication {
+        application { modulo(configuracionDePrueba()) }
+        val cliente = clienteJson()
+        val clavePedido = UUID.randomUUID().toString()
+        val creado = cliente.enviarPedido(PedidoCrearRequest(
+            clavePedido, 2, listOf(PedidoItemRequest(1, 1))
+        )).body<PedidoDto>()
+        val token = cliente.iniciarSesion(CLAVE_ADMIN).body<LoginResponse>().token
+        val servido = cliente.patch("/api/v1/pedidos/${creado.id}/estado") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(EstadoPedidoRequest(EstadoPedido.ENTREGADO))
+        }.body<PedidoDto>()
+        assertEquals(EstadoPedido.ENTREGADO, servido.estado)
+        assertTrue(servido.items.all { it.servido })
+
+        val extra = PedidoAmpliacionRequest(
+            clavePedido, UUID.randomUUID().toString(), listOf(PedidoItemRequest(6, 1))
+        )
+        val agregado = cliente.post("/api/v1/pedidos/${creado.id}/ampliaciones") {
+            contentType(ContentType.Application.Json)
+            setBody(extra)
+        }.body<PedidoDto>()
+        assertEquals(creado.id, agregado.id)
+        assertEquals(creado.totalCentimos + 600L, agregado.totalCentimos)
+        assertEquals(2, agregado.items.size)
+        assertTrue(agregado.items[0].servido)
+        assertFalse(agregado.items[1].servido)
+        assertEquals(1, agregado.items[0].ronda)
+        assertEquals(2, agregado.items[1].ronda)
+        assertEquals(EstadoPedido.PENDIENTE, agregado.estado)
+
+        val reintento = cliente.post("/api/v1/pedidos/${creado.id}/ampliaciones") {
+            contentType(ContentType.Application.Json)
+            setBody(extra)
+        }.body<PedidoDto>()
+        assertEquals(agregado.totalCentimos, reintento.totalCentimos)
+        assertEquals(2, reintento.items.size)
+
+        val ticket = cliente.get("/api/v1/pedidos/ticket/$clavePedido").body<PedidoDto>()
+        assertEquals(2, ticket.items.size)
+        assertEquals(creado.id, ticket.id)
+        assertEquals(HttpStatusCode.NotFound, cliente.get("/api/v1/pedidos/ticket/${UUID.randomUUID()}").status)
+
+        cliente.patch("/api/v1/pedidos/${creado.id}/estado") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(EstadoPedidoRequest(EstadoPedido.ENTREGADO))
+        }
+        cliente.patch("/api/v1/pedidos/${creado.id}/estado") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(EstadoPedidoRequest(EstadoPedido.PAGADO))
+        }
+        val cerrado = cliente.post("/api/v1/pedidos/${creado.id}/ampliaciones") {
+            contentType(ContentType.Application.Json)
+            setBody(extra.copy(claveOperacion = UUID.randomUUID().toString()))
+        }
+        assertEquals(HttpStatusCode.Conflict, cerrado.status)
+
+        // La mesa pagada puede comenzar un pedido nuevo, conservando el historial anterior.
+        val nuevaClave = UUID.randomUUID().toString()
+        val nuevo = cliente.enviarPedido(PedidoCrearRequest(
+            nuevaClave, 2, listOf(PedidoItemRequest(1, 1))
+        ))
+        assertEquals(HttpStatusCode.Created, nuevo.status)
+        val nuevoPendiente = nuevo.body<PedidoDto>()
+        val conExtraPendiente = cliente.post("/api/v1/pedidos/${nuevoPendiente.id}/ampliaciones") {
+            contentType(ContentType.Application.Json)
+            setBody(PedidoAmpliacionRequest(
+                nuevaClave, UUID.randomUUID().toString(), listOf(PedidoItemRequest(6, 1))
+            ))
+        }.body<PedidoDto>()
+        assertEquals(EstadoPedido.PENDIENTE, conExtraPendiente.estado)
+        assertFalse(conExtraPendiente.items[0].servido)
+        assertFalse(conExtraPendiente.items[1].servido)
+        assertEquals(2, conExtraPendiente.items[1].ronda)
     }
 
     // ------------------------------------------------------------------ utilidades

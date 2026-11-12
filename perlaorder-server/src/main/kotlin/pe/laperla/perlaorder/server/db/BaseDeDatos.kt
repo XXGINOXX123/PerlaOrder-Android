@@ -56,6 +56,7 @@ class BaseDeDatos private constructor(private val db: Database) {
                 SchemaUtils.create(
                     Sincronizacion, Categorias, Platos, Usuarios,
                     HistorialCambios, Pedidos, PedidoItems,
+                    EstadosLineasPedido, AmpliacionesPedido, RondasLineasPedido,
                 )
             }
             return BaseDeDatos(db)

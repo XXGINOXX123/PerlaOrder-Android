@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,6 +27,8 @@ import com.ejemplo.perlaorder.viewmodel.EstadoOperacion
 import com.ejemplo.perlaorder.viewmodel.MenuUiState
 import com.ejemplo.perlaorder.viewmodel.MenuViewModel
 import com.ejemplo.perlaorder.view.pedido.PedidoScreen
+import com.ejemplo.perlaorder.view.pedido.PedidosAdministracionScreen
+import com.ejemplo.perlaorder.view.pedido.PedidosMeseroScreen
 
 /** Rojo del Snackbar de error de conexión (Actividad 09). */
 private val RojoError = Color(0xFFB3261E)
@@ -46,8 +49,58 @@ fun MenuScreen(viewModel: MenuViewModel) {
     val pedido by viewModel.pedido.collectAsStateWithLifecycle()
     val enviandoPedido by viewModel.enviandoPedido.collectAsStateWithLifecycle()
     val mensajePedido by viewModel.mensajePedido.collectAsStateWithLifecycle()
+    val misPedidos by viewModel.misPedidos.collectAsStateWithLifecycle()
+    val pedidoAmpliar by viewModel.pedidoAmpliar.collectAsStateWithLifecycle()
+    val listadoPedidos by viewModel.listadoPedidos.collectAsStateWithLifecycle()
+    var mostrarListadoPedidos by remember { mutableStateOf(false) }
     var mostrarCarrito by remember { mutableStateOf(false) }
-    var vistaCliente by rememberSaveable { mutableStateOf(true) }
+    var vistaPrincipal by rememberSaveable { mutableStateOf("CLIENTE") }
+    var vistaPendiente by remember { mutableStateOf<String?>(null) }
+
+    // Con una comanda activa, Cliente queda bloqueado en el ticket. Las opciones
+    // de carta/carrito se habilitan SOLO al iniciar una ampliación desde ese ticket.
+    val ticketSoloLectura = vistaPrincipal == "CLIENTE" &&
+        misPedidos.isNotEmpty() && pedidoAmpliar == null
+
+    // La sincronización de pago también puede dejar una mesa libre en caliente.
+    // Evita que el carrito antiguo reaparezca si el último pedido pasa a PAGADO.
+    LaunchedEffect(ticketSoloLectura) {
+        if (ticketSoloLectura) mostrarCarrito = false
+    }
+
+    fun abrirVista(destino: String) {
+        if (destino == "CLIENTE" || viewModel.haySesionAdministrativa()) {
+            vistaPrincipal = destino
+            mostrarCarrito = false
+            mostrarListadoPedidos = false
+            if (destino == "MESERO") viewModel.actualizarListadoPedidos()
+        } else {
+            // La tablet del cliente no debe permitir acceder a las comandas de otras mesas.
+            vistaPendiente = destino
+            viewModel.solicitarAccesoAdministrativo()
+        }
+    }
+
+    // Tras un login válido, abre la sección de personal solicitada; al cancelar no cambia de vista.
+    LaunchedEffect(state.mostrarLogin, state.enviandoLogin) {
+        if (!state.mostrarLogin && !state.enviandoLogin && viewModel.haySesionAdministrativa()) {
+            vistaPendiente?.let { pendiente ->
+                vistaPendiente = null
+                abrirVista(pendiente)
+            }
+        }
+    }
+
+    LaunchedEffect(vistaPrincipal, misPedidos.isNotEmpty(), pedidoAmpliar?.id) {
+        // Mientras exista una comanda, se actualiza el estado también desde la
+        // carta de adicionales, sin obligar al cliente a abrir «Mi pedido».
+        if (vistaPrincipal == "CLIENTE" && (misPedidos.isNotEmpty() || pedidoAmpliar != null)) {
+            while (true) {
+                viewModel.actualizarMisPedidos()
+                delay(10_000L)
+            }
+        }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     var platoEnEdicion by remember { mutableStateOf<Plato?>(null) }
     LaunchedEffect(mensajePedido) {
@@ -83,27 +136,64 @@ fun MenuScreen(viewModel: MenuViewModel) {
         },
         topBar = { Encabezado(
             onActualizar = viewModel::actualizarCarta,
-            onPedido = { mostrarCarrito = true },
+            onActualizarPedidos = viewModel::actualizarListadoPedidos,
+            onPedido = {
+                if (!ticketSoloLectura) {
+                    mostrarCarrito = true
+                    mostrarListadoPedidos = false
+                }
+            },
+            onPedidosAdministracion = {
+                if (viewModel.haySesionAdministrativa()) {
+                    mostrarCarrito = false
+                    mostrarListadoPedidos = true
+                    viewModel.actualizarListadoPedidos()
+                } else viewModel.solicitarAccesoAdministrativo()
+            },
             cantidad = pedido.cantidadProductos,
-            vistaCliente = vistaCliente,
-            onCambiarVista = { destinoCliente ->
-                if (destinoCliente) { vistaCliente = true; mostrarCarrito = false }
-                else if (viewModel.haySesionAdministrativa()) { vistaCliente = false; mostrarCarrito = false }
-                else viewModel.solicitarAccesoAdministrativo()
-            }
+            vistaPrincipal = vistaPrincipal,
+            ticketSoloLectura = ticketSoloLectura,
+            ampliandoId = pedidoAmpliar?.id,
+            onCancelarExtra = viewModel::cancelarAmpliacion,
+            onCambiarVista = ::abrirVista
         ) }
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            if (mostrarCarrito) {
-                PedidoScreen(pedido, enviandoPedido, onVolver = { mostrarCarrito = false },
-                    onCantidad = viewModel::cambiarCantidad, onConfirmar = viewModel::confirmarPedido)
-            } else if (vistaCliente) {
+            if (vistaPrincipal == "CLIENTE" && (ticketSoloLectura || mostrarCarrito)) {
+                PedidoScreen(
+                    pedido = pedido,
+                    enviando = enviandoPedido,
+                    confirmados = misPedidos,
+                    ampliando = pedidoAmpliar,
+                    soloTicket = ticketSoloLectura,
+                    puedeAmpliarTicket = viewModel::puedeAmpliarTicket,
+                    onAgregarMas = { ticket ->
+                        viewModel.elegirAmpliacion(ticket)
+                        mostrarCarrito = false
+                    },
+                    onCancelarAmpliacion = viewModel::cancelarAmpliacion,
+                    onVolver = { mostrarCarrito = false },
+                    onCantidad = viewModel::cambiarCantidad,
+                    onConfirmar = viewModel::confirmarPedido
+                )
+            } else if (vistaPrincipal == "CLIENTE") {
                 CartaPlatos(
                     state, viewModel::seleccionarCategoria, viewModel::alternarDisponibilidad,
                     { platoEnEdicion = it }, viewModel::darDeBaja, viewModel::agregarAlCarrito,
                     Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp),
                     vistaCliente = true
                 )
+            } else if (vistaPrincipal == "MESERO") {
+                PedidosMeseroScreen(
+                    estado = listadoPedidos,
+                    onActualizar = viewModel::actualizarListadoPedidos,
+                    onCambiarEstado = viewModel::cambiarEstadoPedido
+                )
+            } else if (mostrarListadoPedidos) {
+                // Administración conserva la misma pantalla de lectura y filtros.
+                PedidosAdministracionScreen(listadoPedidos,
+                    onVolver = { mostrarListadoPedidos = false },
+                    onActualizar = viewModel::actualizarListadoPedidos)
             } else Row(
                 Modifier.fillMaxSize().padding(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -135,7 +225,10 @@ fun MenuScreen(viewModel: MenuViewModel) {
         DialogoLogin(
             error = state.errorLogin,
             enviando = state.enviandoLogin,
-            onCerrar = viewModel::cerrarLogin,
+            onCerrar = {
+                vistaPendiente = null
+                viewModel.cerrarLogin()
+            },
             onIngresar = viewModel::iniciarSesion
         )
     }
@@ -144,33 +237,99 @@ fun MenuScreen(viewModel: MenuViewModel) {
 @Composable
 private fun Encabezado(
     onActualizar: () -> Unit,
+    onActualizarPedidos: () -> Unit,
     onPedido: () -> Unit,
+    onPedidosAdministracion: () -> Unit,
     cantidad: Int,
-    vistaCliente: Boolean,
-    onCambiarVista: (Boolean) -> Unit
+    vistaPrincipal: String,
+    ticketSoloLectura: Boolean,
+    ampliandoId: Long?,
+    onCancelarExtra: () -> Unit,
+    onCambiarVista: (String) -> Unit
 ) {
     Column {
         Surface(color = MaterialTheme.colorScheme.primary, contentColor = Color.White) {
-            Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                Modifier.fillMaxWidth().statusBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text("La Perla del Sabor", style = MaterialTheme.typography.headlineSmall)
-                    Text(if (vistaCliente) "Carta digital · Haz tu pedido" else "Administración · Gestión de carta")
+                // Tres vistas principales con igual jerarquía visual.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("La Perla del Sabor", style = MaterialTheme.typography.headlineSmall)
+                        Text(
+                            when (vistaPrincipal) {
+                                "CLIENTE" -> when {
+                                    ticketSoloLectura -> "Ticket activo · Consulta el estado de tu pedido"
+                                    ampliandoId != null -> "Añadiendo productos al pedido #$ampliandoId"
+                                    else -> "Carta digital · Haz tu pedido"
+                                }
+                                "MESERO" -> "Mesero · Seguimiento de comandas"
+                                else -> "Administración · Gestión de carta"
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    listOf(
+                        "CLIENTE" to "Cliente",
+                        "MESERO" to "Mesero",
+                        "ADMIN" to "Administración"
+                    ).forEach { (clave, etiqueta) ->
+                        if (vistaPrincipal == clave) {
+                            Button(
+                                onClick = { onCambiarVista(clave) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AmarilloMadera, contentColor = MarronMadera
+                                )
+                            ) { Text(etiqueta) }
+                        } else {
+                            OutlinedButton(
+                                onClick = { onCambiarVista(clave) },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                            ) { Text(etiqueta) }
+                        }
+                    }
                 }
-                TextButton(onClick = { onCambiarVista(!vistaCliente) }) {
-                    Text(if (vistaCliente) "Administración" else "Vista cliente", color = Color.White)
-                }
-                Button(
-                    onClick = onActualizar,
-                    colors = ButtonDefaults.buttonColors(containerColor = AmarilloMadera, contentColor = MarronMadera)
-                ) { Text("Actualizar") }
-                if (vistaCliente) {
-                    Button(onClick = onPedido,
-                        colors = ButtonDefaults.buttonColors(containerColor = AmarilloMadera, contentColor = MarronMadera)) {
-                        Text("Mi pedido ($cantidad)")
+                // Acciones secundarias según la vista. Administración no cambia su funcionamiento.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    when {
+                        vistaPrincipal == "MESERO" -> {
+                            TextButton(onClick = onActualizarPedidos,
+                                colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                                Text("↻ Actualizar pedidos")
+                            }
+                        }
+                        vistaPrincipal == "CLIENTE" && ticketSoloLectura -> {
+                            // Ticket como pantalla final: aquí no hay accesos para
+                            // generar otra comanda ni para abrir un carrito nuevo.
+                        }
+                        else -> {
+                            TextButton(onClick = onActualizar,
+                                colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                                Text("↻ Actualizar carta")
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(onClick = if (vistaPrincipal == "CLIENTE") onPedido else onPedidosAdministracion,
+                                colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                                Text(if (vistaPrincipal == "CLIENTE") "Mi pedido ($cantidad)" else "Pedidos")
+                            }
+                            if (vistaPrincipal == "CLIENTE" && ampliandoId != null) {
+                                Spacer(Modifier.width(8.dp))
+                                TextButton(onClick = onCancelarExtra,
+                                    colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                                    Text("Cancelar extra")
+                                }
+                            }
+                        }
                     }
                 }
             }

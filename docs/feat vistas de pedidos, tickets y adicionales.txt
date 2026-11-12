@@ -1,0 +1,257 @@
+DOCUMENTACIÓN INTEGRAL DE MEJORAS – PERLAORDER
+Proyecto: PerlaOrder-Android
+Rama de trabajo: avance_axel
+Área: Aplicación Android (Kotlin / Jetpack Compose), Ktor y SQLite
+Documento: resumen acumulado de las mejoras de Cliente, Mesero, Administración y pedidos
+
+======================================================================
+1. OBJETIVO DE LAS MEJORAS
+======================================================================
+Se amplió la aplicación PerlaOrder para pasar de una carta digital con gestión de
+platos a un flujo de pedidos por mesa. El cliente selecciona sus productos,
+confirma una comanda y consulta un ticket; el mesero atiende las comandas,
+marca lo entregado y registra el cierre por pago; y Administración conserva la
+gestión de la carta y dispone de una consulta de pedidos.
+
+Se implementó también la posibilidad de añadir productos a una comanda abierta,
+sin generar otro número de pedido ni volver a servir productos ya entregados.
+
+======================================================================
+2. VISTAS Y NAVEGACIÓN
+======================================================================
+2.1. VISTA CLIENTE
+- Se separó la experiencia Cliente de las funciones administrativas.
+- El cliente puede consultar la carta por categorías, revisar precios y
+  disponibilidad y seleccionar platos con «Agregar al pedido».
+- Los productos seleccionados se agrupan por plato y cantidad, con controles
+  para aumentar, disminuir o retirar productos y cálculo del subtotal y total.
+- Se permite elegir la mesa y confirmar el pedido. Tras la confirmación,
+  Ktor devuelve el identificador de la comanda y sus datos registrados.
+- La vista «Mi pedido» muestra el comprobante de lo seleccionado y, una vez
+  confirmado, un ticket de solo lectura con número de pedido, mesa, fecha,
+  productos, cantidades, montos, total y estado.
+- El cliente NO puede modificar el estado de entrega ni marcar su pedido como
+  pagado: esas operaciones corresponden al personal autorizado.
+
+2.2. VISTA MESERO
+- Se agregó una sección propia para el personal que atiende las comandas.
+- Presenta las comandas del restaurante y filtros: Todos, Pendientes,
+  Servidos y Pagados.
+- Los pedidos se ordenan del más antiguo al más reciente para dar prioridad
+  a las mesas que pidieron primero.
+- Incluye actualización del listado y botones de cambio de estado:
+  «Marcar servido» y, después, «Pago completado».
+- Antes de marcar el pago se muestra una confirmación para evitar cierres
+  accidentales.
+- El mesero distingue los productos todavía pendientes de los que ya fueron
+  servidos, incluidos los pedidos adicionales.
+- El acceso a Mesero requiere sesión del personal. Ktor también protege la
+  consulta general de pedidos y el cambio de estado mediante autenticación.
+
+2.3. VISTA ADMINISTRACIÓN
+- Se mantuvieron el acceso del personal y las funciones de gestión de platos
+  ya existentes: agregar, editar, retirar y gestionar la disponibilidad.
+- Se añadió la opción «Pedidos», que permite consultar las comandas del
+  restaurante sin cambiar la pantalla de gestión de la carta.
+- La consulta de Administración incluye filtros: Todos, Pendientes, Servidos
+  y Pagados, además de «Actualizar pedidos».
+- La gestión operativa de «Marcar servido» y «Pago completado» se trasladó
+  a Mesero, dejando la consulta administrativa como supervisión.
+
+2.4. JERARQUÍA DE LA INTERFAZ
+- Cliente, Mesero y Administración funcionan como vistas principales.
+- «Actualizar carta», «Mi pedido» y «Pedidos» son acciones secundarias según
+  la vista correspondiente.
+- Se mantuvieron los elementos visuales de la carta y las funciones del
+  formulario de Administración, evitando rehacer esa sección.
+
+======================================================================
+3. FLUJO COMPLETO DEL PEDIDO INICIAL Y TICKET ÚNICO
+======================================================================
+3.1. PREPARACIÓN
+1) Cliente abre la carta y elige uno o más platos.
+2) Abre «Mi pedido», modifica cantidades si es necesario y revisa el total.
+3) Confirma su pedido para la mesa indicada.
+4) Android envía la comanda a la API de Ktor; el servidor valida los productos
+   y calcula los importes con los precios registrados.
+
+3.2. TICKET CONFIRMADO
+- Después de confirmar se muestra únicamente el ticket activo del cliente.
+- Se oculta la navegación habitual hacia Carta y «Mi pedido» para impedir que
+  se cree una segunda comanda mientras la primera está abierta.
+- Se mantiene la consulta del estado del ticket (pendiente o servido).
+- El cliente puede iniciar una ampliación mediante «Agregar más productos».
+- Mientras exista una comanda activa, el flujo está vinculado a su número.
+
+3.3. CIERRE
+- Cuando el mesero registra «Pago completado», Ktor mantiene la comanda
+  como PAGADO para consulta e historial.
+- Tras sincronizarse, el ticket pagado deja de mostrarse como activo en la
+  tablet del cliente; se limpia la selección temporal y la carta queda lista
+  para la siguiente atención.
+- Los tickets cancelados tampoco se muestran como activos.
+
+======================================================================
+4. ADICIONALES AL MISMO PEDIDO
+======================================================================
+- El cliente pulsa «Agregar más productos» DESDE el ticket activo.
+- En ese momento se habilitan temporalmente Carta y «Mi pedido» para elegir
+  exclusivamente los nuevos productos.
+- El botón de confirmación indica «Agregar al pedido #X», conservando el
+  mismo identificador de la comanda y acumulando el importe total.
+- «Cancelar extra» descarta esa selección temporal y devuelve al cliente al
+  ticket anterior sin modificar el pedido registrado.
+- Al confirmar los extras, se vuelve automáticamente al ticket actualizado.
+- Solo se admiten ampliaciones si el pedido está PENDIENTE o ENTREGADO
+  (mostrado en la interfaz como «Servido»).
+- En un pedido PAGADO o CANCELADO ya no se aceptan productos adicionales.
+- Una ampliación de un pedido previamente servido cambia el estado general
+  nuevamente a PENDIENTE, pero conserva como servidos los platos anteriores.
+- Los productos nuevos quedan pendientes, de modo que el mesero atiende
+  únicamente el adicional y NO vuelve a entregar los platos originales.
+- El ticket identifica «PEDIDO ORIGINAL» y «ADICIONAL #1», «ADICIONAL #2»,
+  etcétera; también muestra el estado de entrega de cada línea.
+- Las operaciones de ampliación tienen una clave única para evitar sumar dos
+  veces la misma ronda si existe un timeout o reintento de red.
+
+EJEMPLO:
+Pedido #5 / Mesa 2
+  PEDIDO ORIGINAL: 1 ají de gallina – SERVIDO
+  ADICIONAL #1:   1 chicha morada – PENDIENTE DE ENTREGA
+  Estado general: PENDIENTE
+  El mesero entrega solo la chicha y vuelve a marcar la comanda como servida.
+
+NOTA SOBRE TICKETS ANTIGUOS:
+Las comandas creadas antes de habilitar la clave privada del ticket pueden
+carecer de la información para ampliarse de forma segura desde esa tablet.
+En ese caso, la app informa de la limitación, en vez de permitir modificar
+pedidos de otras mesas usando únicamente el número.
+
+======================================================================
+5. ESTADOS Y SEGUIMIENTO
+======================================================================
+- PENDIENTE: comanda recién confirmada o con productos adicionales que faltan
+  por entregar.
+- ENTREGADO (mostrado como SERVIDO): el personal ha servido los productos
+  pendientes de esa comanda.
+- PAGADO: el personal confirma el cierre por pago; no se permiten extras y el
+  ticket deja de aparecer entre los pedidos activos del cliente.
+- CANCELADO: no permite ampliaciones y tampoco aparece como ticket activo.
+- El estado general sirve para filtrar comandas; además se conserva el estado
+  individual de cada línea, para distinguir productos ya servidos y pendientes.
+- La vista Cliente consulta periódicamente los cambios del ticket mientras
+  la comanda está activa; Mesero y Administración pueden actualizar su
+  listado desde el botón correspondiente.
+
+======================================================================
+6. CAMBIOS TÉCNICOS EN ANDROID
+======================================================================
+- MenuScreen.kt: navegación entre las tres vistas, acceso al carrito y al
+  ticket, controles secundarios y bloqueo de la carta mientras hay ticket
+  activo (excepto durante la ampliación).
+- PedidoScreen.kt: diseño del pedido, ticket confirmado, separación del
+  pedido original y los adicionales, estados por línea y botones para iniciar
+  o cancelar una ampliación.
+- PedidosMeseroScreen.kt: pantalla de comandas, filtros, antigüedad,
+  productos pendientes/servidos y acciones de entrega y pago.
+- PedidosAdministracionScreen.kt: nueva consulta de pedidos con filtros,
+  orden de consulta y actualización manual, sin botones de cambio de estado.
+- MenuViewModel.kt: estado reactivo del carrito y tickets, control de
+  ampliación, actualización de pedidos, cambio de estado del personal y
+  prevención de una segunda comanda activa.
+- MenuRepository.kt: comunicación con la API, creación y ampliación de
+  pedidos, sincronización de estados y almacenamiento del ticket local.
+- PerlaApiService.kt: operaciones Retrofit para registrar pedidos, consultar
+  ticket/estado, ampliar pedidos, listar comandas y cambiar estado.
+- PedidoCrearDto.kt y PedidoDetalleDto.kt: solicitudes y respuestas con
+  datos del ticket, productos, estados, rondas y claves de operación.
+- HistorialPedidosLocal.kt: conservación local de comprobantes y claves de
+  los pedidos creados desde esa tablet; no es un listado público de todas
+  las mesas.
+- PerlaOrderApp.kt: inicialización de las dependencias del historial local.
+- Se alinearon límites de cantidad de productos con las validaciones del
+  servidor y se retiró un retardo artificial de la interfaz utilizado en
+  evidencias anteriores.
+
+Rutas Android relativas a:
+app/src/main/java/com/ejemplo/perlaorder/
+
+======================================================================
+7. CAMBIOS TÉCNICOS EN KTOR Y SQLITE
+======================================================================
+- PedidoRoutes.kt: endpoints REST para registro, consulta por clave privada,
+  ampliaciones, listado autenticado y cambio de estado de comandas.
+- PedidoRepository.kt: validación y persistencia de los pedidos, precios y
+  disponibilidad, una comanda activa por mesa, ampliaciones idempotentes,
+  recálculo de total y mantenimiento del estado individual de los productos.
+- db/Tablas.kt y db/BaseDeDatos.kt: estructuras de persistencia y creación
+  de tablas auxiliares para ampliaciones y rondas, sin requerir el borrado
+  general de la base de datos.
+- pedido_items: conserva el detalle de los productos y precios confirmados.
+- pedido_lineas_estado: identifica qué líneas están servidas.
+- pedido_lineas_ronda: distingue el pedido inicial de cada adicional.
+- pedido_ampliaciones: registra claves de ampliación para prevenir duplicados.
+- Estado PAGADO agregado al flujo de cierre de comanda.
+- Listado general y cambios de estado protegidos mediante sesión del personal.
+- Las comandas registradas se conservan en SQLite aunque el ticket pagado
+  deje de mostrarse al cliente.
+
+Rutas del servidor relativas a:
+perlaorder-server/src/main/kotlin/pe/laperla/perlaorder/server/
+
+======================================================================
+8. PRUEBAS Y EVIDENCIAS
+======================================================================
+- Se incluyeron o ampliaron pruebas unitarias del cliente, entre ellas
+  ValidadorPlatoTest.kt y CalculadoraPedidoTest.kt, para validar datos y
+  cálculos de pedidos.
+- Se extendieron las pruebas de integración de Ktor en ApiTest.kt para
+  registrar pedidos, gestionar estados, agregar rondas y evitar duplicados.
+- Casos funcionales para capturar en Android Studio:
+  1) Cliente visualiza la carta y añade productos.
+  2) Confirma una comanda y ve solo el ticket.
+  3) Mesero observa el pedido pendiente y lo marca servido.
+  4) Cliente abre «Agregar más productos» y cancela: ticket sin cambios.
+  5) Cliente agrega un extra: mismo pedido y total actualizado.
+  6) Mesero distingue la ronda original servida del adicional pendiente.
+  7) Mesero entrega el extra y confirma el pago.
+  8) Cliente deja de ver el ticket pagado; la siguiente atención empieza limpia.
+  9) Administración consulta pedidos por estado y actualiza el listado.
+- Antes de la entrega final, verificar compilación, pruebas reales y capturas;
+  no dar por aprobados casos que no se hayan ejecutado.
+
+Comandos de comprobación (desde la raíz del repositorio):
+  cd perlaorder-server
+  .\gradlew.bat test
+  cd ..
+  .\gradlew.bat :app:assembleDebug
+  .\gradlew.bat :app:installDebug
+
+======================================================================
+9. ALCANCE Y OBSERVACIONES
+======================================================================
+- El cliente no se registra: utiliza el ticket de la tablet de su mesa.
+- El cambio a servido y pagado corresponde al personal, desde Mesero.
+- Administración mantiene la gestión existente de la carta y agrega una
+  pantalla de consulta por filtros.
+- No se implementa pasarela de pagos: «Pago completado» registra la
+  confirmación del personal, no procesa un cobro bancario.
+- Las claves privadas del ticket permiten consultar y ampliar el pedido
+  propio sin exponer libremente las comandas de otras mesas.
+- El alcance acumulado de este documento reúne varias mejoras sucesivas:
+  no representa que todos los archivos hayan cambiado en un solo parche.
+- La versión del último ZIP revisado incluía las tres vistas y las rondas;
+  la navegación exclusiva del ticket corresponde a la última mejora.
+
+======================================================================
+10. DOCUMENTACIÓN EN EL REPOSITORIO
+======================================================================
+Ubicación sugerida:
+  PerlaOrder-Android/docs/Mejoras_Completas_PerlaOrder_Cliente_Mesero_Administracion.txt
+
+Commit sugerido (una sola línea):
+  feat: vistas de pedidos, tickets y adicionales
+
+Esta documentación resume las mejoras realizadas para que puedan incorporarse
+posteriormente a la sección de implementación, arquitectura, pruebas y
+capturas del informe final del curso.

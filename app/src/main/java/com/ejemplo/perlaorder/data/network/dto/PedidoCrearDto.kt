@@ -17,3 +17,11 @@ data class PedidoRegistradoDto(
     val mesa: Int,
     val totalCentimos: Long
 )
+
+
+/** Cada extra usa un UUID distinto para impedir que se duplique por reintentos. */
+data class PedidoAmpliacionDto(
+    val clavePedido: String,
+    val claveOperacion: String,
+    val items: List<PedidoLineaCrearDto>
+)

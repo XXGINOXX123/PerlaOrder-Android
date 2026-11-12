@@ -24,6 +24,23 @@ fun Route.rutasDePedidos(pedidos: PedidoRepository) {
             call.respond(if (resultado.creado) HttpStatusCode.Created else HttpStatusCode.OK, resultado.pedido)
         }
 
+        // No requiere sesión; la clave UUID aleatoria del pedido actúa como secreto de consulta.
+        // Solo devuelve id y estado, nunca información de otras mesas.
+        get("/estado/{clave}") {
+            val clave = call.parameters["clave"].orEmpty()
+            call.respond(pedidos.consultarEstado(clave))
+        }
+
+        // Token de lectura: UUID privado generado en la propia tablet de la mesa.
+        get("/ticket/{clave}") {
+            call.respond(pedidos.consultarTicket(call.parameters["clave"].orEmpty()))
+        }
+        post("/{id}/ampliaciones") {
+            val pedidoId = call.parameters["id"]?.toLongOrNull()
+                ?: throw ValidacionException("id", "Pedido inválido.")
+            call.respond(pedidos.ampliar(pedidoId, call.receive<PedidoAmpliacionRequest>()))
+        }
+
         authenticate(AUTH_PERSONAL) {
             get {
                 call.usuarioCon(Rol.ADMIN, Rol.COLABORADOR)

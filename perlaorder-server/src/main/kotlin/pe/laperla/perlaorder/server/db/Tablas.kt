@@ -20,7 +20,7 @@ import org.jetbrains.exposed.v1.core.greaterEq
 
 enum class Rol { ADMIN, COLABORADOR }
 
-enum class EstadoPedido { PENDIENTE, EN_PREPARACION, LISTO, ENTREGADO, CANCELADO }
+enum class EstadoPedido { PENDIENTE, EN_PREPARACION, LISTO, ENTREGADO, CANCELADO, PAGADO }
 
 /** Fila única (id = 1) con la identidad de esta base y el contador global de revisiones. */
 object Sincronizacion : Table("sincronizacion") {
@@ -103,4 +103,28 @@ object PedidoItems : Table("pedido_items") {
     val cantidad = integer("cantidad").check("ck_items_cantidad") { it greater 0 }
     val indicaciones = varchar("indicaciones", 200).default("")
     override val primaryKey = PrimaryKey(id)
+}
+
+
+/** Pedido_items previos permanecen intactos. El estado por línea permite rondas adicionales. */
+object EstadosLineasPedido : Table("pedido_lineas_estado") {
+    val itemId = long("item_id").references(PedidoItems.id, onDelete = ReferenceOption.CASCADE).uniqueIndex()
+    val servido = bool("servido").default(false)
+    override val primaryKey = PrimaryKey(itemId)
+}
+
+/** Idempotencia duradera por cada ampliación: un reintento no agrega dos veces. */
+object AmpliacionesPedido : Table("pedido_ampliaciones") {
+    val clave = varchar("clave", 36)
+    val pedidoId = long("pedido_id").references(Pedidos.id, onDelete = ReferenceOption.CASCADE).index()
+    val creadoEn = long("creado_en")
+    override val primaryKey = PrimaryKey(clave)
+}
+
+/** Etiqueta de ronda para las líneas añadidas: el pedido original es la ronda 1.
+ * Tabla independiente para no alterar pedido_items existente ni eliminar comandas. */
+object RondasLineasPedido : Table("pedido_lineas_ronda") {
+    val itemId = long("item_id").references(PedidoItems.id, onDelete = ReferenceOption.CASCADE).uniqueIndex()
+    val ronda = integer("ronda")
+    override val primaryKey = PrimaryKey(itemId)
 }

@@ -2,6 +2,7 @@ package com.ejemplo.perlaorder.repository
 
 import android.util.Log
 import com.ejemplo.perlaorder.data.local.SemillaCarta
+import com.ejemplo.perlaorder.data.local.HistorialPedidosLocal
 import com.ejemplo.perlaorder.data.local.dao.*
 import com.ejemplo.perlaorder.data.local.entity.*
 import com.ejemplo.perlaorder.data.network.PerlaApiService
@@ -24,7 +25,8 @@ class SesionRequerida : Exception("Se requiere iniciar sesión")
 class MenuRepository(
     private val platoDao: PlatoDao,
     private val pedidoDao: PedidoDao,
-    private val api: PerlaApiService
+    private val api: PerlaApiService,
+    private val historialPedidosLocal: HistorialPedidosLocal
 ) {
     private val cerrojoPedido = kotlinx.coroutines.sync.Mutex()
 
@@ -32,7 +34,7 @@ class MenuRepository(
         require(plato.activo && !plato.agotado) { "El plato no está disponible." }
         val anterior = pedidoDao.buscarPorPlato(plato.id)
         if (anterior == null) pedidoDao.insertar(PedidoItem(platoId = plato.id, cantidad = 1))
-        else if (anterior.cantidad < 99) pedidoDao.actualizarCantidad(anterior.id, anterior.cantidad + 1)
+        else if (anterior.cantidad < 20) pedidoDao.actualizarCantidad(anterior.id, anterior.cantidad + 1)
     }
 
     suspend fun vaciarPedido() = cerrojoPedido.withLock { pedidoDao.vaciar() }
@@ -48,16 +50,93 @@ class MenuRepository(
             if (!respuesta.isSuccessful || respuesta.body() == null)
                 Result.failure(ErrorHttp(respuesta.code()))
             else {
-                val id = respuesta.body()!!.id
-                // Se limpia únicamente cuando el servidor confirma 200 o 201.
+                val confirmado = respuesta.body()!!
+                // Conserva en este dispositivo solo los pedidos realmente confirmados por Ktor.
+                historialPedidosLocal.guardar(confirmado, clave)
+                // Limpia el pedido en curso únicamente tras recibir la confirmación.
                 cerrojoPedido.withLock { pedidoDao.vaciar() }
-                Result.success(id)
+                Result.success(confirmado.id)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    fun pedidoActivoDeEstaTablet(mesa: Int): PedidoDetalleDto? = historialPedidosLocal.activo(mesa)
+
+    fun puedeAmpliarTicket(id: Long): Boolean = historialPedidosLocal.claveDe(id) != null
+
+    /** Agrega nuevas líneas al mismo id, autenticado con la clave privada del ticket. */
+    suspend fun ampliarPedido(id: Long, lineas: List<LineaPedido>, claveOperacion: String): Result<Long> {
+        return try {
+            val clave = historialPedidosLocal.claveDe(id)
+                ?: return Result.failure(IllegalStateException("Este ticket antiguo no permite ampliaciones."))
+            val pedido = historialPedidosLocal.obtener().firstOrNull { it.id == id }
+                ?: return Result.failure(IllegalStateException("No hay ticket activo."))
+            require(pedido.estado == "PENDIENTE" || pedido.estado == "ENTREGADO") { "Solo se permiten extras en pedidos pendientes o servidos." }
+            require(lineas.isNotEmpty()) { "Selecciona productos para agregar." }
+            val respuesta = api.ampliarPedido(id, PedidoAmpliacionDto(clave, claveOperacion,
+                lineas.map { PedidoLineaCrearDto(it.platoId, it.cantidad, it.indicaciones) }))
+            if (!respuesta.isSuccessful || respuesta.body() == null) {
+                Result.failure(ErrorHttp(respuesta.code()))
+            } else {
+                val actualizado = respuesta.body()!!
+                historialPedidosLocal.actualizarTicket(actualizado)
+                cerrojoPedido.withLock { pedidoDao.vaciar() }
+                Result.success(actualizado.id)
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { Result.failure(e) }
+    }
+
+    // Los pagados desaparecen de «Mi pedido», pero conservamos el recibo local.
+    fun pedidosDelCliente(): List<PedidoDetalleDto> = historialPedidosLocal.obtener()
+        .filterNot { it.estado == "PAGADO" || it.estado == "CANCELADO" }
+
+    /** Actualiza el comprobante de este dispositivo tras una respuesta confirmada por Ktor. */
+    fun actualizarEstadoLocal(id: Long, estado: String) {
+        historialPedidosLocal.actualizarEstado(id, estado)
+    }
+
+    suspend fun actualizarEstadosCliente() {
+        // La clave solo existe para pedidos creados con esta versión; los anteriores
+        // permanecen con su último estado local conocido.
+        historialPedidosLocal.obtener().filterNot { it.estado == "PAGADO" }.forEach { pedido ->
+            val clave = historialPedidosLocal.claveDe(pedido.id) ?: return@forEach
+            try {
+                val respuesta = api.consultarTicket(clave)
+                if (respuesta.isSuccessful) {
+                    respuesta.body()?.takeIf { it.id == pedido.id }?.let {
+                        historialPedidosLocal.actualizarTicket(it)
+                        if (it.estado == "PAGADO") cerrojoPedido.withLock { pedidoDao.vaciar() }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Sin Wi-Fi, se conserva el estado anterior y se reintenta después.
+            }
+        }
+    }
+
+    suspend fun cambiarEstadoPedido(id: Long, nuevoEstado: String): Result<PedidoDetalleDto> {
+        val respuesta = llamarConSesion("PATCH /api/v1/pedidos/$id/estado") { autorizacion ->
+            api.cambiarEstadoPedido(autorizacion, id, CambiarEstadoPedidoDto(nuevoEstado))
+        }.getOrElse { return Result.failure(it) }
+        return respuesta.body()?.let { Result.success(it) }
+            ?: Result.failure(IllegalStateException("No se recibió el pedido actualizado."))
+    }
+
+    /** Listado global para Administración: Ktor exige el token del personal. */
+    suspend fun listarPedidosAdministracion(): Result<List<PedidoDetalleDto>> {
+        val respuesta = llamarConSesion("GET /api/v1/pedidos") { autorizacion ->
+            api.listarPedidos(autorizacion)
+        }.getOrElse { return Result.failure(it) }
+        val pedidos = respuesta.body()
+            ?: return Result.failure(IllegalStateException("No se recibieron datos de pedidos."))
+        return Result.success(pedidos.sortedWith(compareBy<PedidoDetalleDto> { it.creadoEn }.thenBy { it.id }))
     }
 
     val categorias: Flow<List<Categoria>> = platoDao.observarCategorias()
@@ -270,7 +349,7 @@ class MenuRepository(
     }
 
     suspend fun cambiarCantidad(itemId: Long, nuevaCantidad: Int) {
-        if (nuevaCantidad <= 0) pedidoDao.eliminar(itemId) else pedidoDao.actualizarCantidad(itemId, nuevaCantidad)
+        if (nuevaCantidad <= 0) pedidoDao.eliminar(itemId) else pedidoDao.actualizarCantidad(itemId, nuevaCantidad.coerceAtMost(20))
     }
 
     suspend fun enviarComanda(comandaId: String, mesa: Int, lineas: List<LineaPedido>): Result<Unit> {

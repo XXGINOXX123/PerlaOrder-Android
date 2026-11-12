@@ -3,6 +3,7 @@ package com.ejemplo.perlaorder.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ejemplo.perlaorder.data.local.entity.*
+import com.ejemplo.perlaorder.data.network.dto.PedidoDetalleDto
 import com.ejemplo.perlaorder.repository.ErrorHttp
 import com.ejemplo.perlaorder.repository.MenuRepository
 import com.ejemplo.perlaorder.repository.SesionRequerida
@@ -18,7 +19,7 @@ import java.util.UUID
  * El servidor local responde en milisegundos y el indicador casi no se ve.
  * Para la captura: cambiar a 3000L, ejecutar, capturar y VOLVER A 0L antes del commit final.
  */
-private const val RETARDO_CAPTURA_MS = 3000L
+private const val RETARDO_CAPTURA_MS = 0L
 
 /**
  * Estado de cualquier operación contra el servidor (alta, edición, baja, actualizar carta).
@@ -52,6 +53,13 @@ data class MenuUiState(
 ) {
     val cargando: Boolean get() = operacion is EstadoOperacion.Cargando
 }
+
+data class EstadoListadoPedidos(
+    val pedidos: List<PedidoDetalleDto> = emptyList(),
+    val cargando: Boolean = false,
+    val error: String? = null,
+    val cambiandoId: Long? = null
+)
 
 /** Estado del diálogo de acceso y del contador de altas. */
 private data class EstadoGestion(
@@ -96,9 +104,120 @@ class MenuViewModel(private val repositorio: MenuRepository) : ViewModel() {
     private val _mensajePedido = MutableStateFlow<String?>(null)
     val mensajePedido: StateFlow<String?> = _mensajePedido.asStateFlow()
     private var clavePedido: String? = null
+    private val _pedidoAmpliar = MutableStateFlow<PedidoDetalleDto?>(null)
+    val pedidoAmpliar: StateFlow<PedidoDetalleDto?> = _pedidoAmpliar.asStateFlow()
+
+    fun puedeAmpliarTicket(id: Long): Boolean = repositorio.puedeAmpliarTicket(id)
+
+    fun elegirAmpliacion(ticket: PedidoDetalleDto) {
+        if (ticket.estado != "PENDIENTE" && ticket.estado != "ENTREGADO") {
+            _mensajePedido.value = "Solo se agregan productos a pedidos pendientes o servidos."
+            return
+        }
+        if (!puedeAmpliarTicket(ticket.id)) {
+            _mensajePedido.value = "Este ticket antiguo no tiene su clave privada. Solicita al personal cerrar el pedido."
+            return
+        }
+        _pedidoAmpliar.value = ticket
+        clavePedido = null
+    }
+    fun cancelarAmpliacion() {
+        _pedidoAmpliar.value = null
+        clavePedido = null
+        viewModelScope.launch { repositorio.vaciarPedido() }
+    }
+
+    private val _misPedidos = MutableStateFlow(repositorio.pedidosDelCliente())
+    val misPedidos: StateFlow<List<PedidoDetalleDto>> = _misPedidos.asStateFlow()
+
+    private val _listadoPedidos = MutableStateFlow(EstadoListadoPedidos())
+    val listadoPedidos: StateFlow<EstadoListadoPedidos> = _listadoPedidos.asStateFlow()
+
+    fun actualizarMisPedidos() {
+        viewModelScope.launch {
+            repositorio.actualizarEstadosCliente()
+            _misPedidos.value = repositorio.pedidosDelCliente()
+            _pedidoAmpliar.value?.let { ticket ->
+                if (_misPedidos.value.none { it.id == ticket.id }) _pedidoAmpliar.value = null
+            }
+        }
+    }
+
+    /** Gestión desde Cliente -> Mi pedido; el servidor valida JWT y permisos. */
+    fun cambiarEstadoPedido(id: Long, estadoActual: String) {
+        if (_listadoPedidos.value.cambiandoId != null) return
+        if (!repositorio.haySesion) {
+            _mensajePedido.value = "Inicie sesión como personal para cambiar el estado del pedido."
+            solicitarAccesoAdministrativo()
+            return
+        }
+        val nuevo = when (estadoActual) {
+            "PENDIENTE", "EN_PREPARACION", "LISTO" -> "ENTREGADO"
+            "ENTREGADO" -> "PAGADO"
+            else -> return
+        }
+        _listadoPedidos.value = _listadoPedidos.value.copy(cambiandoId = id, error = null)
+        viewModelScope.launch {
+            repositorio.cambiarEstadoPedido(id, nuevo)
+                .onSuccess { actualizado ->
+                    // Actualiza inmediatamente el pedido de esta tablet.
+                    // PAGADO desaparece de «Mi pedido» pero sigue en Ktor y Administración.
+                    val errorLocal = runCatching {
+                        repositorio.actualizarEstadoLocal(id, actualizado.estado)
+                    }.exceptionOrNull()
+                    _misPedidos.value = repositorio.pedidosDelCliente()
+                    _listadoPedidos.value = _listadoPedidos.value.copy(
+                        pedidos = _listadoPedidos.value.pedidos.map {
+                            if (it.id == id) actualizado else it
+                        }, cambiandoId = null
+                    )
+                    if (errorLocal != null) {
+                        _mensajePedido.value = "Ktor guardó el estado, pero no se actualizó la copia local. Reintente la sincronización."
+                    }
+                }
+                .onFailure { e ->
+                    if (e is SesionRequerida) solicitarAccesoAdministrativo()
+                    val mensaje = "No se pudo actualizar el pedido #$id: ${e.message}"
+                    _listadoPedidos.value = _listadoPedidos.value.copy(
+                        cambiandoId = null,
+                        error = mensaje
+                    )
+                    _mensajePedido.value = mensaje
+                }
+        }
+    }
+
+    fun actualizarListadoPedidos() {
+        if (_listadoPedidos.value.cargando || _listadoPedidos.value.cambiandoId != null) return
+        if (!repositorio.haySesion) {
+            solicitarAccesoAdministrativo()
+            return
+        }
+        _listadoPedidos.value = _listadoPedidos.value.copy(cargando = true, error = null)
+        viewModelScope.launch {
+            repositorio.listarPedidosAdministracion()
+                .onSuccess { pedidos -> _listadoPedidos.value = EstadoListadoPedidos(pedidos = pedidos) }
+                .onFailure { error ->
+                    if (error is SesionRequerida) solicitarAccesoAdministrativo()
+                    _listadoPedidos.value = _listadoPedidos.value.copy(
+                        cargando = false,
+                        error = when (error) {
+                            is SesionRequerida -> "Su sesión venció. Vuelva a ingresar a Administración."
+                            is ErrorHttp -> "No se pudieron consultar los pedidos (HTTP ${error.codigo})."
+                            else -> "No se pudo conectar con Ktor. Revise el servidor y vuelva a intentar."
+                        }
+                    )
+                }
+        }
+    }
 
     fun consumirMensajePedido() { _mensajePedido.value = null }
     fun agregarAlCarrito(plato: Plato) = viewModelScope.launch {
+        // El ticket ya está confirmado: nuevos productos SOLO en modo ampliación.
+        if (_misPedidos.value.isNotEmpty() && _pedidoAmpliar.value == null) {
+            _mensajePedido.value = "Ya tienes un pedido activo. Usa «Agregar más productos» desde tu ticket."
+            return@launch
+        }
         runCatching { repositorio.agregarAlPedido(plato) }
             .onSuccess { clavePedido = null }
             .onFailure { _mensajePedido.value = it.message ?: "No se pudo agregar el plato." }
@@ -112,13 +231,27 @@ class MenuViewModel(private val repositorio: MenuRepository) : ViewModel() {
         val lineas = pedido.value.lineas
         if (lineas.isEmpty()) { _mensajePedido.value = "El carrito está vacío."; return }
         if (mesa !in 1..20) { _mensajePedido.value = "La mesa debe estar entre 1 y 20."; return }
+        val ampliacion = _pedidoAmpliar.value
+        if (ampliacion != null && ampliacion.mesa != mesa) {
+            _mensajePedido.value = "La ampliación corresponde a la mesa ${ampliacion.mesa}."
+            return
+        }
+        if (ampliacion == null && repositorio.pedidosDelCliente().isNotEmpty()) {
+            _mensajePedido.value = "Ya hay un ticket activo en esta tablet. Abre el ticket y pulsa «Agregar más productos»."
+            return
+        }
         val clave = clavePedido ?: UUID.randomUUID().toString().also { clavePedido = it }
         _enviandoPedido.value = true
         viewModelScope.launch {
-            repositorio.confirmarPedido(mesa, lineas, clave)
+            val resultado = if (ampliacion == null) repositorio.confirmarPedido(mesa, lineas, clave)
+                else repositorio.ampliarPedido(ampliacion.id, lineas, clave)
+            resultado
                 .onSuccess { id ->
                     clavePedido = null
-                    _mensajePedido.value = "Pedido #$id confirmado correctamente."
+                    _pedidoAmpliar.value = null
+                    _misPedidos.value = repositorio.pedidosDelCliente()
+                    _mensajePedido.value = if (ampliacion == null) "Pedido #$id confirmado correctamente."
+                        else "Productos agregados al pedido #$id. Total actualizado."
                 }
                 .onFailure { e ->
                     _mensajePedido.value = "No se pudo confirmar el pedido: ${e.message}. Puede reintentar."
