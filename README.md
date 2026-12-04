@@ -43,7 +43,7 @@ La aplicación cuenta con **tres vistas** que comparten la información del serv
 | --- | --- |
 | **Cliente** | Consulta la carta digital, categorías, precios, descripciones, disponibilidad y fotografías. No crea ni modifica pedidos. |
 | **Mesero** | Inicia sesión como personal autorizado, selecciona la mesa, arma y confirma comandas, añade productos al mismo pedido, distingue productos servidos y pendientes, y registra la entrega y el pago. |
-| **Administración** | Gestiona la carta (crear, editar, fotos por URL, marcar agotados y baja lógica) y consulta pedidos por estado. |
+| **Administración** | Gestiona la carta (crear, editar, **subir o quitar fotografías desde la tablet**, marcar agotados y dar de baja platos) y consulta pedidos por estado. |
 
 ### Flujo de atención
 
@@ -61,7 +61,7 @@ El servidor protege las operaciones de registro y ampliación de pedidos mediant
 - **Android Studio** con el SDK configurado y un emulador Android (preferentemente una tablet en horizontal).
 - **JDK 17 o superior** y Gradle Wrapper incluido en el repositorio (`gradlew.bat`).
 - Windows con PowerShell para los comandos siguientes. En otros sistemas, utilizar `./gradlew` en lugar de `gradlew.bat`.
-- Para cargar fotografías desde URL se requiere acceso a esas imágenes por red; si no hay foto o falla el enlace, la app muestra el ícono alternativo.
+- Para subir fotografías nuevas es necesario que **Ktor esté encendido** y que la tablet tenga acceso al servidor local. Se admiten imágenes **JPG, PNG o WebP de hasta 5 MB**. Las fotografías del catálogo de demostración ya están incluidas en Android.
 
 ## Cómo iniciar PerlaOrder en Windows
 
@@ -109,13 +109,33 @@ En el emulador, Android se conecta a Ktor mediante `http://10.0.2.2:8080/` (dire
 4. Consultar la comanda en la lista de Mesero; marcar los productos como **Servidos**, añadir un extra si se solicita y registrar **Pago completado**.
 5. En **Administración** comprobar que el pedido sigue disponible para consulta en los filtros correspondientes.
 
-## Imágenes y catálogo de demostración
+## Fotografías de platos y catálogo de demostración
 
-- Administración admite una **URL HTTPS directa** a la fotografía al crear o editar un plato.
-- Cliente y Mesero muestran la imagen disponible o, si falta o no carga, un ícono alternativo.
-- El campo `imagen_url` se conserva en SQLite; no es necesario guardar los archivos de fotografía dentro del repositorio.
-- El catálogo de ejemplo se define en la semilla del servidor. La documentación de enlaces y fotografías está en `docs/Carta_Demo_Imagenes.md` cuando se aplica la actualización de la carta de demostración.
-- Los platos agregados desde Administración y sus URLs se guardan en la **base de datos local del servidor**; otros compañeros que clonen GitHub no reciben automáticamente esos registros, salvo los definidos en la semilla.
+### Subir una fotografía desde Administración
+
+1. Iniciar el servidor Ktor y abrir PerlaOrder en la tablet o el emulador.
+2. Ingresar a **Administración** con una cuenta autorizada.
+3. En **Nuevo plato** o **Editar plato**, seleccionar **Seleccionar fotografía** (o **Cambiar fotografía**) y elegir un archivo de la galería o del selector de archivos de Android.
+4. Comprobar la vista previa y pulsar **Guardar plato** o **Guardar cambios**.
+5. La app envía el archivo a Ktor mediante `POST /api/v1/imagenes` (requiere rol `ADMIN`). Ktor comprueba el formato y el tamaño, lo guarda en `perlaorder-server/data/imagenes/` y devuelve una ruta como `/api/v1/imagenes/<archivo>.jpg`.
+6. Al guardar el plato, SQLite registra **la ruta de la fotografía** en la columna `imagen_url`, no los bytes de la imagen. Cliente y Mesero pueden verla después de **Actualizar carta**.
+
+Se admiten **JPG, PNG y WebP**, con tamaño máximo de **5 MB**. Para dejar un plato sin foto, utilizar **Quitar fotografía** en Editar plato. Si no tiene foto o el servidor no puede cargarla, se mostrará el ícono alternativo.
+
+### ¿Dónde quedan guardadas las fotos?
+
+```text
+PerlaOrder-Android/
+├── app/src/main/res/drawable-nodpi/    # 18 imágenes locales de demostración
+└── perlaorder-server/data/
+    ├── perlaorder.db                    # Datos de platos y ruta de sus fotografías
+    └── imagenes/                        # Fotografías subidas por Administración
+```
+
+- **Carta inicial:** los 18 productos de demostración se crean desde la semilla del servidor, y sus imágenes locales forman parte de la aplicación Android. Un compañero que clone el proyecto y compile la app recibirá esos recursos.
+- **Fotografías nuevas:** se guardan en el disco del servidor Ktor; **no se suben automáticamente a GitHub**. Para migrarlas a otro equipo hay que conservar tanto `perlaorder.db` como la carpeta `data/imagenes/`, o volver a cargar las fotos en ese servidor.
+- **Sin conexión:** la carta guardada en Room y las fotos locales de demostración pueden mostrarse sin Internet. Las fotos nuevas alojadas en Ktor requieren acceso al servidor del restaurante para descargarse; no dependen de Wikimedia ni de servicios externos.
+- **Respaldo:** realizar copias de `perlaorder-server/data/perlaorder.db` y `perlaorder-server/data/imagenes/` con Ktor detenido. No incluir contraseñas, bases de datos de producción ni fotografías privadas en commits.
 
 ## Pruebas y solución de problemas
 
@@ -129,7 +149,7 @@ En el emulador, Android se conecta a Ktor mediante `http://10.0.2.2:8080/` (dire
 
 - **Android no conecta:** comprobar que Ktor esté ejecutándose, que `/health` responda y que el emulador use `10.0.2.2:8080`.
 - **La carta no refleja cambios:** pulsar **Actualizar carta** con el servidor en ejecución.
-- **No se ven las fotos:** comprobar que la URL sea HTTPS y apunte directamente a una imagen accesible.
+- **No se ven las fotos subidas:** comprobar que Ktor esté encendido, que la tablet acceda a `http://10.0.2.2:8080/` desde el emulador (o a la IP local de la PC desde una tablet física), que exista el archivo en `data/imagenes/` y pulsar **Actualizar carta**.
 - **No se puede ingresar como personal:** utilizar la contraseña creada en el primer arranque; reiniciar Ktor no recupera ni cambia automáticamente una contraseña existente.
 - **No aparece una modificación en Android:** volver a ejecutar **Run** o `:app:installDebug`.
 - **Archivo en `build/generated/`:** no editarlo; es código generado automáticamente por Gradle/KSP/Room.
@@ -137,7 +157,7 @@ En el emulador, Android se conecta a Ktor mediante `http://10.0.2.2:8080/` (dire
 ## Organización del repositorio
 
 - `app/`: aplicación Android con Jetpack Compose, ViewModel, Room y Retrofit.
-- `perlaorder-server/`: API REST Ktor, autenticación y SQLite.
+- `perlaorder-server/`: API REST Ktor, autenticación, SQLite y recepción de fotografías en `data/imagenes/`.
 - `docs/`: documentación técnica y referencias del catálogo.
 - `gradle/` y `gradlew.bat`: configuración y wrapper de Gradle.
 

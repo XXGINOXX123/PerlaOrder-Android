@@ -66,6 +66,9 @@ data class PlatoActualizarRequest(
 )
 
 @Serializable
+data class ImagenSubidaResponse(val ruta: String)
+
+@Serializable
 data class DisponibilidadRequest(val agotado: Boolean)
 
 @Serializable

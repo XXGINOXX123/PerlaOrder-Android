@@ -104,6 +104,31 @@ object Semilla {
             log.info("Carta de ejemplo preparada: {} altas o fotografías completadas", cambios)
         }
 
+        // Migración v2: restaura SOLO la imagen ilustrativa de maracuyá que se
+        // sustituyó durante las pruebas de enlaces externos. No toca los archivos
+        // nuevos subidos a Ktor ni vuelve a aplicarse en los siguientes arranques.
+        val versionDemo = VersionCartaDemo.selectAll().singleOrNull()
+        if (versionDemo != null && versionDemo[VersionCartaDemo.version] < 2) {
+            val fila = Platos.selectAll().firstOrNull {
+                it[Platos.nombre].trim().equals("Refresco de maracuyá", ignoreCase = true)
+            }
+            val urlOriginal = cartaInicial.first { it.nombre == "Refresco de maracuyá" }.imagenUrl
+            if (fila != null && fila[Platos.imagenUrl] != urlOriginal &&
+                !fila[Platos.imagenUrl].orEmpty().startsWith("/api/v1/imagenes/")) {
+                val revisionActual = Sincronizacion.selectAll().where { Sincronizacion.id eq 1 }
+                    .single()[Sincronizacion.revision]
+                val nuevaRevision = revisionActual + 1L
+                Platos.update({ Platos.id eq fila[Platos.id] }) { registro ->
+                    registro[imagenUrl] = urlOriginal
+                    registro[revision] = nuevaRevision
+                    registro[actualizadoEn] = ahora
+                }
+                Sincronizacion.update({ Sincronizacion.id eq 1 }) { it[revision] = nuevaRevision }
+                log.info("Fotografía predeterminada de maracuyá restaurada (una sola vez)")
+            }
+            VersionCartaDemo.update({ VersionCartaDemo.id eq 1 }) { it[version] = 2 }
+        }
+
         if (Usuarios.selectAll().empty()) {
             val contrasena = admin.contrasena ?: contrasenaAleatoria().also {
                 log.warn("Administrador inicial creado -> usuario: {}  contraseña temporal: {}", admin.usuario, it)

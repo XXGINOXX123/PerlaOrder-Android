@@ -14,6 +14,8 @@ import kotlinx.serialization.Serializable
 import pe.laperla.perlaorder.server.auth.AuthService
 import pe.laperla.perlaorder.server.auth.rutasDeAutenticacion
 import pe.laperla.perlaorder.server.carta.CartaRepository
+import pe.laperla.perlaorder.server.carta.ImagenesLocal
+import java.nio.file.Paths
 import pe.laperla.perlaorder.server.carta.rutaCatalogoDePlatos
 import pe.laperla.perlaorder.server.carta.rutasDeCarta
 import pe.laperla.perlaorder.server.config.AppConfig
@@ -49,6 +51,7 @@ fun Application.modulo(config: AppConfig, reloj: Clock = Clock.systemUTC()) {
     runBlocking { Semilla.aplicar(bd, config.adminInicial, reloj) }
 
     val carta = CartaRepository(bd, reloj)
+    val imagenes = ImagenesLocal(Paths.get(config.rutaBaseDeDatos).toAbsolutePath().parent.resolve("imagenes"))
     val pedidos = PedidoRepository(bd, reloj, config.numeroDeMesas)
     val auth = AuthService(bd, config.jwt, reloj)
 
@@ -70,7 +73,7 @@ fun Application.modulo(config: AppConfig, reloj: Clock = Clock.systemUTC()) {
         // que aún no se actualizaron.
         route("/api/v1") {
             rutasDeAutenticacion(auth)
-            rutasDeCarta(carta)
+            rutasDeCarta(carta, imagenes)
             rutasDePedidos(pedidos)
         }
     }

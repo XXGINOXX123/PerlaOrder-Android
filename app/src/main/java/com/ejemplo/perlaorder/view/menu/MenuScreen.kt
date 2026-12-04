@@ -1,5 +1,9 @@
 package com.ejemplo.perlaorder.view.menu
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.ejemplo.perlaorder.data.network.RetrofitClient
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -25,6 +29,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ejemplo.perlaorder.R
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import androidx.compose.ui.platform.LocalContext
+import android.util.Log
 import com.ejemplo.perlaorder.data.local.entity.Plato
 import com.ejemplo.perlaorder.util.comoSoles
 import com.ejemplo.perlaorder.view.theme.*
@@ -228,7 +235,9 @@ fun MenuScreen(viewModel: MenuViewModel) {
         DialogoEdicion(
             plato = plato,
             onCerrar = { platoEnEdicion = null },
-            onGuardar = { nombre, precio, imagenUrl -> viewModel.editarPlato(plato, nombre, precio, imagenUrl) }
+            onGuardar = { nombre, precio, nuevaFoto, quitarFoto ->
+                viewModel.editarPlato(plato, nombre, precio, nuevaFoto, quitarFoto)
+            }
         )
     }
 
@@ -409,19 +418,22 @@ private fun ChipPerla(seleccionado: Boolean, onClick: () -> Unit, texto: String)
 @Composable
 private fun FormularioPlato(
     state: MenuUiState,
-    onGuardar: (String, String, String, Int?, String) -> Boolean,
+    onGuardar: (String, String, String, Int?, Uri?) -> Boolean,
     modifier: Modifier
 ) {
     var nombre by remember { mutableStateOf("") }
     var descripcion by remember { mutableStateOf("") }
     var precio by remember { mutableStateOf("") }
-    var imagenUrl by remember { mutableStateOf("") }
+    var fotoElegida by remember { mutableStateOf<Uri?>(null) }
+    val seleccionarFoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        fotoElegida = uri
+    }
     var categoriaElegida by remember { mutableStateOf<Int?>(null) }
     val categoriaId = categoriaElegida ?: state.categorias.firstOrNull()?.id
 
     // El formulario se limpia solo cuando el servidor confirma que registró el plato.
     LaunchedEffect(state.platosRegistrados) {
-        if (state.platosRegistrados > 0) { nombre = ""; descripcion = ""; precio = ""; imagenUrl = "" }
+        if (state.platosRegistrados > 0) { nombre = ""; descripcion = ""; precio = ""; fotoElegida = null }
     }
 
     Card(
@@ -442,17 +454,17 @@ private fun FormularioPlato(
             OutlinedTextField(precio, { precio = it }, label = { Text("Precio (S/)") },
                 singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(
-                imagenUrl, { imagenUrl = it },
-                label = { Text("URL de imagen (opcional)") },
-                placeholder = { Text("https://.../foto.jpg") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Text("Enlace directo HTTPS. Déjalo vacío para usar el ícono de imagen.",
+            OutlinedButton(onClick = { seleccionarFoto.launch("image/*") }) {
+                Text(if (fotoElegida == null) "Seleccionar foto (opcional)" else "Cambiar foto")
+            }
+            Text("JPG, PNG o WebP · máximo 5 MB · se guarda en Ktor.",
                 style = MaterialTheme.typography.bodySmall)
-            FotoPlato(imagenUrl, nombre.ifBlank { "Plato" }, Modifier.size(112.dp, 92.dp))
+            if (fotoElegida != null) {
+                VistaPreviaFotoElegida(fotoElegida, nombre.ifBlank { "Plato" })
+                TextButton(onClick = { fotoElegida = null }) { Text("Quitar selección") }
+            } else {
+                FotoPlato(null, nombre.ifBlank { "Plato" }, Modifier.size(112.dp, 92.dp))
+            }
             Text("Categoría")
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 state.categorias.forEach { c ->
@@ -460,7 +472,7 @@ private fun FormularioPlato(
                 }
             }
             Button(
-                onClick = { onGuardar(nombre, descripcion, precio, categoriaId, imagenUrl) },
+                onClick = { onGuardar(nombre, descripcion, precio, categoriaId, fotoElegida) },
                 enabled = !state.cargando,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) {
@@ -504,7 +516,7 @@ private fun CartaPlatos(
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(state.platos, key = { it.id }) { plato ->
-                TarjetaPlato(plato, onAlternar, onEditar, onBaja, onAgregar, vistaCliente, permitirAgregar)
+                TarjetaPlato(plato, onAlternar, onEditar, onBaja, onAgregar, vistaCliente, permitirAgregar, state.revisionImagenes)
             }
         }
     }
@@ -518,7 +530,8 @@ private fun TarjetaPlato(
     onBaja: (Plato) -> Unit,
     onAgregar: (Plato) -> Unit,
     vistaCliente: Boolean,
-    permitirAgregar: Boolean
+    permitirAgregar: Boolean,
+    revisionImagenes: Int
 ) {
     Card(
         Modifier.fillMaxWidth().alpha(if (plato.agotado) 0.7f else 1f),
@@ -532,7 +545,7 @@ private fun TarjetaPlato(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                FotoPlato(plato.imagenUrl, plato.nombre, Modifier.size(126.dp, 106.dp))
+                FotoPlato(plato.imagenUrl, plato.nombre, Modifier.size(126.dp, 106.dp), revisionImagenes)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text(plato.nombre, style = MaterialTheme.typography.titleMedium)
                     if (plato.descripcion.isNotBlank()) Text(plato.descripcion, style = MaterialTheme.typography.bodyMedium)
@@ -563,13 +576,22 @@ private fun TarjetaPlato(
     }
 }
 
-/** Carga fotografías vía HTTPS; si falta URL o falla la descarga, usa un ícono local. */
+/**
+ * Para los platos de demostración con la URL original se usa su imagen local.
+ * Para una URL personalizada se descarga la fotografía; si falla, se muestra el ícono
+ * y el error se registra en Logcat, sin confundirlo con una foto anterior.
+ */
 @Composable
-private fun FotoPlato(url: String?, nombre: String, modifier: Modifier = Modifier) {
+private fun FotoPlato(
+    url: String?, nombre: String, modifier: Modifier = Modifier,
+    revisionImagenes: Int = 0,
+    mostrarDiagnostico: Boolean = false
+) {
     val icono = painterResource(R.drawable.ic_plato_placeholder)
-    val fotoInicial = FotosDemo.fotoInicial(nombre, url)
+    val urlNormalizada = url?.trim()?.takeIf { it.isNotEmpty() }
+    val urlParaCargar = RetrofitClient.direccionImagen(urlNormalizada)
+    val fotoInicial = FotosDemo.fotoInicial(nombre, urlNormalizada)
     if (fotoInicial != null) {
-        // Las 18 fotos del catálogo inicial son locales: sin HTTP 403 ni retrasos de red.
         Image(
             painter = painterResource(fotoInicial),
             contentDescription = "Imagen de $nombre",
@@ -578,25 +600,53 @@ private fun FotoPlato(url: String?, nombre: String, modifier: Modifier = Modifie
         )
         return
     }
-    // Las URL que cambie el administrador mantienen su carga por Coil.
-    // Si Wikimedia u otro host falla, usamos una foto ilustrativa local nítida.
-    val respaldo = FotosDemo.respaldoSiHayUrl(nombre, url)
-        ?.let { painterResource(it) } ?: icono
-    AsyncImage(
-        model = url?.trim()?.takeIf(String::isNotEmpty),
-        contentDescription = "Imagen de $nombre",
-        modifier = modifier.clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
-        placeholder = respaldo,
-        error = respaldo,
-        fallback = icono,
-        onError = { error ->
-            android.util.Log.e(
-                "PerlaImagen",
-                "Error cargando $nombre: $url",
-                error.result.throwable
+
+    val contexto = LocalContext.current
+    val solicitud = remember(contexto, urlNormalizada, urlParaCargar, revisionImagenes) {
+        ImageRequest.Builder(contexto)
+            .data(urlParaCargar)
+            .memoryCacheKey("${urlNormalizada.orEmpty()}#v$revisionImagenes")
+            .diskCacheKey("${urlNormalizada.orEmpty()}#v$revisionImagenes")
+            .build()
+    }
+    var errorImagen by remember(urlNormalizada, revisionImagenes) { mutableStateOf(false) }
+    Box(modifier.clip(RoundedCornerShape(12.dp))) {
+        AsyncImage(
+            model = solicitud,
+            contentDescription = "Imagen de $nombre",
+            modifier = Modifier.fillMaxSize()
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            placeholder = icono,
+            error = icono,
+            fallback = icono,
+            contentScale = ContentScale.Crop,
+            onError = { resultado ->
+                errorImagen = true
+                Log.e("PerlaImagen", "No se pudo descargar '$nombre': $urlNormalizada", resultado.result.throwable)
+            },
+            onSuccess = { errorImagen = false }
+        )
+        if (mostrarDiagnostico && errorImagen) {
+            Text(
+                "URL no disponible",
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .background(MaterialTheme.colorScheme.errorContainer)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
             )
-        },
+        }
+    }
+}
+
+/** Vista previa de un archivo elegido en la tablet, todavía sin subirlo. */
+@Composable
+private fun VistaPreviaFotoElegida(uri: Uri?, nombre: String) {
+    AsyncImage(
+        model = uri,
+        contentDescription = "Imagen seleccionada de $nombre",
+        modifier = Modifier.size(112.dp, 92.dp).clip(RoundedCornerShape(12.dp)),
+        error = painterResource(R.drawable.ic_plato_placeholder),
         contentScale = ContentScale.Crop
     )
 }
@@ -605,11 +655,18 @@ private fun FotoPlato(url: String?, nombre: String, modifier: Modifier = Modifie
 private fun DialogoEdicion(
     plato: Plato,
     onCerrar: () -> Unit,
-    onGuardar: (String, String, String) -> String?
+    onGuardar: (String, String, Uri?, Boolean) -> String?
 ) {
     var nombre by remember { mutableStateOf(plato.nombre) }
     var precio by remember { mutableStateOf(plato.precioCentimos.comoSoles().removePrefix("S/ ")) }
-    var imagenUrl by remember(plato.id) { mutableStateOf(plato.imagenUrl.orEmpty()) }
+    var fotoElegida by remember(plato.id) { mutableStateOf<Uri?>(null) }
+    var quitarFoto by remember(plato.id) { mutableStateOf(false) }
+    val seleccionarFoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            fotoElegida = uri
+            quitarFoto = false
+        }
+    }
     var error by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -620,24 +677,28 @@ private fun DialogoEdicion(
                 OutlinedTextField(nombre, { nombre = it }, label = { Text("Nombre") }, singleLine = true)
                 OutlinedTextField(precio, { precio = it }, label = { Text("Precio (S/)") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                OutlinedTextField(
-                    imagenUrl, { imagenUrl = it },
-                    label = { Text("URL de imagen (opcional)") },
-                    placeholder = { Text("https://.../foto.jpg") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text("Vacío para quitar la foto. Si el enlace falla, se muestra un ícono.",
+                OutlinedButton(onClick = { seleccionarFoto.launch("image/*") }) {
+                    Text("Seleccionar o cambiar fotografía")
+                }
+                Text("Se sube a Ktor · JPG, PNG o WebP · hasta 5 MB.",
                     style = MaterialTheme.typography.bodySmall)
-                FotoPlato(imagenUrl, nombre.ifBlank { "Plato" }, Modifier.size(112.dp, 92.dp))
+                if (fotoElegida != null) {
+                    VistaPreviaFotoElegida(fotoElegida, nombre.ifBlank { "Plato" })
+                } else if (quitarFoto) {
+                    FotoPlato(null, nombre.ifBlank { "Plato" }, Modifier.size(112.dp, 92.dp))
+                } else {
+                    FotoPlato(plato.imagenUrl, nombre.ifBlank { "Plato" }, Modifier.size(112.dp, 92.dp))
+                }
+                TextButton(onClick = { fotoElegida = null; quitarFoto = true }) {
+                    Text("Quitar fotografía")
+                }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    val resultado = onGuardar(nombre, precio, imagenUrl)
+                    val resultado = onGuardar(nombre, precio, fotoElegida, quitarFoto)
                     if (resultado == null) onCerrar() else error = resultado
                 },
                 modifier = Modifier.heightIn(min = 48.dp)
