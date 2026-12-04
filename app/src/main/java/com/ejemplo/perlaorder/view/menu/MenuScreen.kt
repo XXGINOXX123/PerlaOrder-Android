@@ -13,13 +13,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ejemplo.perlaorder.R
+import coil3.compose.AsyncImage
 import com.ejemplo.perlaorder.data.local.entity.Plato
 import com.ejemplo.perlaorder.util.comoSoles
 import com.ejemplo.perlaorder.view.theme.*
@@ -49,39 +54,27 @@ fun MenuScreen(viewModel: MenuViewModel) {
     val pedido by viewModel.pedido.collectAsStateWithLifecycle()
     val enviandoPedido by viewModel.enviandoPedido.collectAsStateWithLifecycle()
     val mensajePedido by viewModel.mensajePedido.collectAsStateWithLifecycle()
-    val misPedidos by viewModel.misPedidos.collectAsStateWithLifecycle()
     val pedidoAmpliar by viewModel.pedidoAmpliar.collectAsStateWithLifecycle()
     val listadoPedidos by viewModel.listadoPedidos.collectAsStateWithLifecycle()
+    val confirmaciones by viewModel.confirmacionesMesero.collectAsStateWithLifecycle()
     var mostrarListadoPedidos by remember { mutableStateOf(false) }
-    var mostrarCarrito by remember { mutableStateOf(false) }
     var vistaPrincipal by rememberSaveable { mutableStateOf("CLIENTE") }
+    // El cliente solo consulta. El personal maneja una comanda por mesa desde su vista.
+    var pantallaMesero by rememberSaveable { mutableStateOf("LISTADO") }
     var vistaPendiente by remember { mutableStateOf<String?>(null) }
-
-    // Con una comanda activa, Cliente queda bloqueado en el ticket. Las opciones
-    // de carta/carrito se habilitan SOLO al iniciar una ampliación desde ese ticket.
-    val ticketSoloLectura = vistaPrincipal == "CLIENTE" &&
-        misPedidos.isNotEmpty() && pedidoAmpliar == null
-
-    // La sincronización de pago también puede dejar una mesa libre en caliente.
-    // Evita que el carrito antiguo reaparezca si el último pedido pasa a PAGADO.
-    LaunchedEffect(ticketSoloLectura) {
-        if (ticketSoloLectura) mostrarCarrito = false
-    }
 
     fun abrirVista(destino: String) {
         if (destino == "CLIENTE" || viewModel.haySesionAdministrativa()) {
             vistaPrincipal = destino
-            mostrarCarrito = false
             mostrarListadoPedidos = false
+            pantallaMesero = "LISTADO"
             if (destino == "MESERO") viewModel.actualizarListadoPedidos()
         } else {
-            // La tablet del cliente no debe permitir acceder a las comandas de otras mesas.
             vistaPendiente = destino
             viewModel.solicitarAccesoAdministrativo()
         }
     }
 
-    // Tras un login válido, abre la sección de personal solicitada; al cancelar no cambia de vista.
     LaunchedEffect(state.mostrarLogin, state.enviandoLogin) {
         if (!state.mostrarLogin && !state.enviandoLogin && viewModel.haySesionAdministrativa()) {
             vistaPendiente?.let { pendiente ->
@@ -91,14 +84,11 @@ fun MenuScreen(viewModel: MenuViewModel) {
         }
     }
 
-    LaunchedEffect(vistaPrincipal, misPedidos.isNotEmpty(), pedidoAmpliar?.id) {
-        // Mientras exista una comanda, se actualiza el estado también desde la
-        // carta de adicionales, sin obligar al cliente a abrir «Mi pedido».
-        if (vistaPrincipal == "CLIENTE" && (misPedidos.isNotEmpty() || pedidoAmpliar != null)) {
-            while (true) {
-                viewModel.actualizarMisPedidos()
-                delay(10_000L)
-            }
+    // Tras confirmar o ampliar, volvemos al panel de comandas: se ven todas las mesas.
+    LaunchedEffect(confirmaciones) {
+        if (confirmaciones > 0 && vistaPrincipal == "MESERO") {
+            pantallaMesero = "LISTADO"
+            viewModel.actualizarListadoPedidos()
         }
     }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -137,74 +127,96 @@ fun MenuScreen(viewModel: MenuViewModel) {
         topBar = { Encabezado(
             onActualizar = viewModel::actualizarCarta,
             onActualizarPedidos = viewModel::actualizarListadoPedidos,
-            onPedido = {
-                if (!ticketSoloLectura) {
-                    mostrarCarrito = true
-                    mostrarListadoPedidos = false
-                }
-            },
+            onPedido = { pantallaMesero = "CARRITO" },
             onPedidosAdministracion = {
                 if (viewModel.haySesionAdministrativa()) {
-                    mostrarCarrito = false
                     mostrarListadoPedidos = true
                     viewModel.actualizarListadoPedidos()
                 } else viewModel.solicitarAccesoAdministrativo()
             },
             cantidad = pedido.cantidadProductos,
             vistaPrincipal = vistaPrincipal,
-            ticketSoloLectura = ticketSoloLectura,
+            pantallaMesero = pantallaMesero,
             ampliandoId = pedidoAmpliar?.id,
-            onCancelarExtra = viewModel::cancelarAmpliacion,
+            onCancelarPedido = {
+                viewModel.cancelarPedidoMesero()
+                pantallaMesero = "LISTADO"
+                viewModel.actualizarListadoPedidos()
+            },
             onCambiarVista = ::abrirVista
         ) }
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            if (vistaPrincipal == "CLIENTE" && (ticketSoloLectura || mostrarCarrito)) {
-                PedidoScreen(
-                    pedido = pedido,
-                    enviando = enviandoPedido,
-                    confirmados = misPedidos,
-                    ampliando = pedidoAmpliar,
-                    soloTicket = ticketSoloLectura,
-                    puedeAmpliarTicket = viewModel::puedeAmpliarTicket,
-                    onAgregarMas = { ticket ->
-                        viewModel.elegirAmpliacion(ticket)
-                        mostrarCarrito = false
-                    },
-                    onCancelarAmpliacion = viewModel::cancelarAmpliacion,
-                    onVolver = { mostrarCarrito = false },
-                    onCantidad = viewModel::cambiarCantidad,
-                    onConfirmar = viewModel::confirmarPedido
-                )
-            } else if (vistaPrincipal == "CLIENTE") {
-                CartaPlatos(
-                    state, viewModel::seleccionarCategoria, viewModel::alternarDisponibilidad,
-                    { platoEnEdicion = it }, viewModel::darDeBaja, viewModel::agregarAlCarrito,
-                    Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp),
-                    vistaCliente = true
-                )
-            } else if (vistaPrincipal == "MESERO") {
-                PedidosMeseroScreen(
-                    estado = listadoPedidos,
-                    onActualizar = viewModel::actualizarListadoPedidos,
-                    onCambiarEstado = viewModel::cambiarEstadoPedido
-                )
-            } else if (mostrarListadoPedidos) {
-                // Administración conserva la misma pantalla de lectura y filtros.
-                PedidosAdministracionScreen(listadoPedidos,
-                    onVolver = { mostrarListadoPedidos = false },
-                    onActualizar = viewModel::actualizarListadoPedidos)
-            } else Row(
-                Modifier.fillMaxSize().padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                FormularioPlato(state, viewModel::agregarPlato, Modifier.weight(0.35f))
-                CartaPlatos(
-                    state, viewModel::seleccionarCategoria, viewModel::alternarDisponibilidad,
-                    { platoEnEdicion = it }, viewModel::darDeBaja, viewModel::agregarAlCarrito,
-                    Modifier.weight(0.65f).fillMaxHeight(),
-                    vistaCliente = false
-                )
+            when {
+                vistaPrincipal == "CLIENTE" -> {
+                    CartaPlatos(
+                        state, viewModel::seleccionarCategoria, viewModel::alternarDisponibilidad,
+                        { platoEnEdicion = it }, viewModel::darDeBaja, viewModel::agregarAlCarrito,
+                        Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp),
+                        vistaCliente = true, permitirAgregar = false
+                    )
+                }
+                vistaPrincipal == "MESERO" && pantallaMesero == "LISTADO" -> {
+                    PedidosMeseroScreen(
+                        estado = listadoPedidos,
+                        onActualizar = viewModel::actualizarListadoPedidos,
+                        onCambiarEstado = viewModel::cambiarEstadoPedido,
+                        onNuevoPedido = {
+                            viewModel.iniciarPedidoMesero()
+                            pantallaMesero = "CARTA"
+                        },
+                        onAgregarExtra = { ticket ->
+                            viewModel.elegirAmpliacion(ticket)
+                            pantallaMesero = "CARTA"
+                        }
+                    )
+                }
+                vistaPrincipal == "MESERO" && pantallaMesero == "CARTA" -> {
+                    CartaPlatos(
+                        state, viewModel::seleccionarCategoria, viewModel::alternarDisponibilidad,
+                        { platoEnEdicion = it }, viewModel::darDeBaja, viewModel::agregarAlCarrito,
+                        Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp),
+                        vistaCliente = true, permitirAgregar = true
+                    )
+                }
+                vistaPrincipal == "MESERO" && pantallaMesero == "CARRITO" -> {
+                    PedidoScreen(
+                        pedido = pedido,
+                        enviando = enviandoPedido,
+                        confirmados = emptyList(),
+                        ampliando = pedidoAmpliar,
+                        soloTicket = false,
+                        puedeAmpliarTicket = { true },
+                        onAgregarMas = { },
+                        onCancelarAmpliacion = {
+                            viewModel.cancelarPedidoMesero()
+                            pantallaMesero = "LISTADO"
+                            viewModel.actualizarListadoPedidos()
+                        },
+                        onVolver = { pantallaMesero = "CARTA" },
+                        onCantidad = viewModel::cambiarCantidad,
+                        onConfirmar = viewModel::confirmarPedido
+                    )
+                }
+                mostrarListadoPedidos -> {
+                    PedidosAdministracionScreen(
+                        listadoPedidos,
+                        onVolver = { mostrarListadoPedidos = false },
+                        onActualizar = viewModel::actualizarListadoPedidos
+                    )
+                }
+                else -> Row(
+                    Modifier.fillMaxSize().padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    FormularioPlato(state, viewModel::agregarPlato, Modifier.weight(0.35f))
+                    CartaPlatos(
+                        state, viewModel::seleccionarCategoria, viewModel::alternarDisponibilidad,
+                        { platoEnEdicion = it }, viewModel::darDeBaja, viewModel::agregarAlCarrito,
+                        Modifier.weight(0.65f).fillMaxHeight(),
+                        vistaCliente = false, permitirAgregar = false
+                    )
+                }
             }
             // Estado Cargando -> indicador de progreso sobre toda la pantalla.
             val operacion = state.operacion
@@ -216,7 +228,7 @@ fun MenuScreen(viewModel: MenuViewModel) {
         DialogoEdicion(
             plato = plato,
             onCerrar = { platoEnEdicion = null },
-            onGuardar = { nombre, precio -> viewModel.editarPlato(plato, nombre, precio) }
+            onGuardar = { nombre, precio, imagenUrl -> viewModel.editarPlato(plato, nombre, precio, imagenUrl) }
         )
     }
 
@@ -242,9 +254,9 @@ private fun Encabezado(
     onPedidosAdministracion: () -> Unit,
     cantidad: Int,
     vistaPrincipal: String,
-    ticketSoloLectura: Boolean,
+    pantallaMesero: String,
     ampliandoId: Long?,
-    onCancelarExtra: () -> Unit,
+    onCancelarPedido: () -> Unit,
     onCambiarVista: (String) -> Unit
 ) {
     Column {
@@ -254,7 +266,6 @@ private fun Encabezado(
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                // Tres vistas principales con igual jerarquía visual.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -264,12 +275,12 @@ private fun Encabezado(
                         Text("La Perla del Sabor", style = MaterialTheme.typography.headlineSmall)
                         Text(
                             when (vistaPrincipal) {
-                                "CLIENTE" -> when {
-                                    ticketSoloLectura -> "Ticket activo · Consulta el estado de tu pedido"
-                                    ampliandoId != null -> "Añadiendo productos al pedido #$ampliandoId"
-                                    else -> "Carta digital · Haz tu pedido"
+                                "CLIENTE" -> "Carta digital · Consulta nuestros platos"
+                                "MESERO" -> when (pantallaMesero) {
+                                    "CARTA" -> if (ampliandoId == null) "Mesero · Selecciona platos" else "Mesero · Adicional al pedido #$ampliandoId"
+                                    "CARRITO" -> "Mesero · Confirma la comanda"
+                                    else -> "Mesero · Comandas y estados"
                                 }
-                                "MESERO" -> "Mesero · Seguimiento de comandas"
                                 else -> "Administración · Gestión de carta"
                             },
                             style = MaterialTheme.typography.bodySmall
@@ -295,39 +306,43 @@ private fun Encabezado(
                         }
                     }
                 }
-                // Acciones secundarias según la vista. Administración no cambia su funcionamiento.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    when {
-                        vistaPrincipal == "MESERO" -> {
+                    if (vistaPrincipal == "MESERO") {
+                        if (pantallaMesero == "LISTADO") {
                             TextButton(onClick = onActualizarPedidos,
                                 colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
                                 Text("↻ Actualizar pedidos")
                             }
-                        }
-                        vistaPrincipal == "CLIENTE" && ticketSoloLectura -> {
-                            // Ticket como pantalla final: aquí no hay accesos para
-                            // generar otra comanda ni para abrir un carrito nuevo.
-                        }
-                        else -> {
-                            TextButton(onClick = onActualizar,
-                                colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
-                                Text("↻ Actualizar carta")
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            TextButton(onClick = if (vistaPrincipal == "CLIENTE") onPedido else onPedidosAdministracion,
-                                colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
-                                Text(if (vistaPrincipal == "CLIENTE") "Mi pedido ($cantidad)" else "Pedidos")
-                            }
-                            if (vistaPrincipal == "CLIENTE" && ampliandoId != null) {
-                                Spacer(Modifier.width(8.dp))
-                                TextButton(onClick = onCancelarExtra,
+                        } else {
+                            if (pantallaMesero == "CARTA") {
+                                TextButton(onClick = onActualizar,
                                     colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
-                                    Text("Cancelar extra")
+                                    Text("↻ Actualizar carta")
                                 }
+                                TextButton(onClick = onPedido,
+                                    colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                                    Text("Mi pedido ($cantidad)")
+                                }
+                            }
+                            TextButton(onClick = onCancelarPedido,
+                                colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                                Text(if (ampliandoId == null) "Cancelar pedido" else "Cancelar extra")
+                            }
+                        }
+                    } else {
+                        TextButton(onClick = onActualizar,
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                            Text("↻ Actualizar carta")
+                        }
+                        if (vistaPrincipal == "ADMIN") {
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(onClick = onPedidosAdministracion,
+                                colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                                Text("Pedidos")
                             }
                         }
                     }
@@ -394,18 +409,19 @@ private fun ChipPerla(seleccionado: Boolean, onClick: () -> Unit, texto: String)
 @Composable
 private fun FormularioPlato(
     state: MenuUiState,
-    onGuardar: (String, String, String, Int?) -> Boolean,
+    onGuardar: (String, String, String, Int?, String) -> Boolean,
     modifier: Modifier
 ) {
     var nombre by remember { mutableStateOf("") }
     var descripcion by remember { mutableStateOf("") }
     var precio by remember { mutableStateOf("") }
+    var imagenUrl by remember { mutableStateOf("") }
     var categoriaElegida by remember { mutableStateOf<Int?>(null) }
     val categoriaId = categoriaElegida ?: state.categorias.firstOrNull()?.id
 
     // El formulario se limpia solo cuando el servidor confirma que registró el plato.
     LaunchedEffect(state.platosRegistrados) {
-        if (state.platosRegistrados > 0) { nombre = ""; descripcion = ""; precio = "" }
+        if (state.platosRegistrados > 0) { nombre = ""; descripcion = ""; precio = ""; imagenUrl = "" }
     }
 
     Card(
@@ -426,6 +442,17 @@ private fun FormularioPlato(
             OutlinedTextField(precio, { precio = it }, label = { Text("Precio (S/)") },
                 singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                imagenUrl, { imagenUrl = it },
+                label = { Text("URL de imagen (opcional)") },
+                placeholder = { Text("https://.../foto.jpg") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text("Enlace directo HTTPS. Déjalo vacío para usar el ícono de imagen.",
+                style = MaterialTheme.typography.bodySmall)
+            FotoPlato(imagenUrl, nombre.ifBlank { "Plato" }, Modifier.size(112.dp, 92.dp))
             Text("Categoría")
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 state.categorias.forEach { c ->
@@ -433,7 +460,7 @@ private fun FormularioPlato(
                 }
             }
             Button(
-                onClick = { onGuardar(nombre, descripcion, precio, categoriaId) },
+                onClick = { onGuardar(nombre, descripcion, precio, categoriaId, imagenUrl) },
                 enabled = !state.cargando,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) {
@@ -461,7 +488,8 @@ private fun CartaPlatos(
     onBaja: (Plato) -> Unit,
     onAgregar: (Plato) -> Unit,
     modifier: Modifier,
-    vistaCliente: Boolean
+    vistaCliente: Boolean,
+    permitirAgregar: Boolean
 ) {
     Column(modifier) {
         Text(if (vistaCliente) "Nuestra carta" else "Carta", style = MaterialTheme.typography.headlineSmall)
@@ -476,7 +504,7 @@ private fun CartaPlatos(
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(state.platos, key = { it.id }) { plato ->
-                TarjetaPlato(plato, onAlternar, onEditar, onBaja, onAgregar, vistaCliente)
+                TarjetaPlato(plato, onAlternar, onEditar, onBaja, onAgregar, vistaCliente, permitirAgregar)
             }
         }
     }
@@ -489,7 +517,8 @@ private fun TarjetaPlato(
     onEditar: (Plato) -> Unit,
     onBaja: (Plato) -> Unit,
     onAgregar: (Plato) -> Unit,
-    vistaCliente: Boolean
+    vistaCliente: Boolean,
+    permitirAgregar: Boolean
 ) {
     Card(
         Modifier.fillMaxWidth().alpha(if (plato.agotado) 0.7f else 1f),
@@ -498,18 +527,27 @@ private fun TarjetaPlato(
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(plato.nombre, style = MaterialTheme.typography.titleMedium)
-            if (plato.descripcion.isNotBlank()) Text(plato.descripcion, style = MaterialTheme.typography.bodyMedium)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primaryContainer) {
-                    Text(plato.precioCentimos.comoSoles(), Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                }
-                if (plato.agotado) Text("AGOTADO", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.weight(1f))
-                if (vistaCliente) {
-                    Button(onClick = { onAgregar(plato) }, enabled = !plato.agotado && plato.activo) {
-                        Text("+ Agregar al pedido")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                FotoPlato(plato.imagenUrl, plato.nombre, Modifier.size(126.dp, 106.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(plato.nombre, style = MaterialTheme.typography.titleMedium)
+                    if (plato.descripcion.isNotBlank()) Text(plato.descripcion, style = MaterialTheme.typography.bodyMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primaryContainer) {
+                            Text(plato.precioCentimos.comoSoles(), Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
+                        if (plato.agotado) Text("AGOTADO", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.weight(1f))
+                        if (vistaCliente && permitirAgregar) {
+                            Button(onClick = { onAgregar(plato) }, enabled = !plato.agotado && plato.activo) {
+                                Text("+ Agregar al pedido")
+                            }
+                        }
                     }
                 }
             }
@@ -525,14 +563,53 @@ private fun TarjetaPlato(
     }
 }
 
+/** Carga fotografías vía HTTPS; si falta URL o falla la descarga, usa un ícono local. */
+@Composable
+private fun FotoPlato(url: String?, nombre: String, modifier: Modifier = Modifier) {
+    val icono = painterResource(R.drawable.ic_plato_placeholder)
+    val fotoInicial = FotosDemo.fotoInicial(nombre, url)
+    if (fotoInicial != null) {
+        // Las 18 fotos del catálogo inicial son locales: sin HTTP 403 ni retrasos de red.
+        Image(
+            painter = painterResource(fotoInicial),
+            contentDescription = "Imagen de $nombre",
+            modifier = modifier.clip(RoundedCornerShape(12.dp)),
+            contentScale = ContentScale.Crop
+        )
+        return
+    }
+    // Las URL que cambie el administrador mantienen su carga por Coil.
+    // Si Wikimedia u otro host falla, usamos una foto ilustrativa local nítida.
+    val respaldo = FotosDemo.respaldoSiHayUrl(nombre, url)
+        ?.let { painterResource(it) } ?: icono
+    AsyncImage(
+        model = url?.trim()?.takeIf(String::isNotEmpty),
+        contentDescription = "Imagen de $nombre",
+        modifier = modifier.clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        placeholder = respaldo,
+        error = respaldo,
+        fallback = icono,
+        onError = { error ->
+            android.util.Log.e(
+                "PerlaImagen",
+                "Error cargando $nombre: $url",
+                error.result.throwable
+            )
+        },
+        contentScale = ContentScale.Crop
+    )
+}
+
 @Composable
 private fun DialogoEdicion(
     plato: Plato,
     onCerrar: () -> Unit,
-    onGuardar: (String, String) -> String?
+    onGuardar: (String, String, String) -> String?
 ) {
     var nombre by remember { mutableStateOf(plato.nombre) }
     var precio by remember { mutableStateOf(plato.precioCentimos.comoSoles().removePrefix("S/ ")) }
+    var imagenUrl by remember(plato.id) { mutableStateOf(plato.imagenUrl.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -543,13 +620,24 @@ private fun DialogoEdicion(
                 OutlinedTextField(nombre, { nombre = it }, label = { Text("Nombre") }, singleLine = true)
                 OutlinedTextField(precio, { precio = it }, label = { Text("Precio (S/)") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                OutlinedTextField(
+                    imagenUrl, { imagenUrl = it },
+                    label = { Text("URL de imagen (opcional)") },
+                    placeholder = { Text("https://.../foto.jpg") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Vacío para quitar la foto. Si el enlace falla, se muestra un ícono.",
+                    style = MaterialTheme.typography.bodySmall)
+                FotoPlato(imagenUrl, nombre.ifBlank { "Plato" }, Modifier.size(112.dp, 92.dp))
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    val resultado = onGuardar(nombre, precio)
+                    val resultado = onGuardar(nombre, precio, imagenUrl)
                     if (resultado == null) onCerrar() else error = resultado
                 },
                 modifier = Modifier.heightIn(min = 48.dp)
@@ -574,7 +662,7 @@ private fun DialogoLogin(
         title = { Text("Acceso del personal") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Para registrar platos en el servidor, inicie sesión como administrador.")
+                Text("Ingrese con una cuenta del personal. Administración permite gestionar la carta; Mesero permite registrar y atender pedidos.")
                 OutlinedTextField(usuario, { usuario = it }, label = { Text("Usuario") }, singleLine = true)
                 OutlinedTextField(contrasena, { contrasena = it }, label = { Text("Contraseña") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),

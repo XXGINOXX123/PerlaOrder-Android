@@ -169,15 +169,18 @@ class PedidoRepository(
     }
 
     /** Añade una ronda al mismo pedido, sin repetir la operación tras un timeout o reintento. */
-    suspend fun ampliar(pedidoId: Long, solicitud: PedidoAmpliacionRequest): PedidoDto {
+    suspend fun ampliar(pedidoId: Long, solicitud: PedidoAmpliacionRequest, autorizadoPersonal: Boolean = false): PedidoDto {
         validar {
-            exigir(esUuid(solicitud.clavePedido), "clavePedido") { "La clave del pedido no es válida." }
+            if (!autorizadoPersonal) exigir(esUuid(solicitud.clavePedido), "clavePedido") { "La clave del pedido no es válida." }
             exigir(esUuid(solicitud.claveOperacion), "claveOperacion") { "La clave de la ampliación no es válida." }
             exigir(solicitud.items.isNotEmpty() && solicitud.items.size <= MAX_LINEAS, "items") { "Cantidad de líneas inválida." }
             exigir(solicitud.items.all { it.cantidad in 1..MAX_CANTIDAD && it.indicaciones.length <= 200 }, "items") { "Cantidad o indicaciones inválidas." }
         }
         return bd.escribir {
-            val fila = buscarPorClavePrivada(solicitud.clavePedido)
+            val fila = if (autorizadoPersonal) {
+                Pedidos.selectAll().where { Pedidos.id eq pedidoId }.singleOrNull()
+                    ?: throw NoEncontradoException("No existe el pedido.")
+            } else buscarPorClavePrivada(solicitud.clavePedido)
             if (fila[Pedidos.id] != pedidoId) throw NoEncontradoException("No existe el pedido.")
             AmpliacionesPedido.selectAll().where { AmpliacionesPedido.clave eq solicitud.claveOperacion }
                 .singleOrNull()?.let { anterior ->

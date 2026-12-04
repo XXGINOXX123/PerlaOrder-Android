@@ -25,7 +25,9 @@ import java.util.Locale
 fun PedidosMeseroScreen(
     estado: EstadoListadoPedidos,
     onActualizar: () -> Unit,
-    onCambiarEstado: (Long, String) -> Unit
+    onCambiarEstado: (Long, String) -> Unit,
+    onNuevoPedido: () -> Unit,
+    onAgregarExtra: (PedidoDetalleDto) -> Unit
 ) {
     var filtro by rememberSaveable { mutableStateOf("PENDIENTES") }
     var pagoPorConfirmar by remember { mutableStateOf<PedidoDetalleDto?>(null) }
@@ -47,6 +49,10 @@ fun PedidosMeseroScreen(
                     Text("Pedidos · Mesero", style = MaterialTheme.typography.headlineSmall,
                         color = MarronMadera)
                 }
+                Button(onClick = onNuevoPedido, enabled = estado.cambiandoId == null) {
+                    Text("+ Tomar pedido")
+                }
+                Spacer(Modifier.width(8.dp))
                 OutlinedButton(
                     onClick = onActualizar,
                     enabled = !estado.cargando && estado.cambiandoId == null
@@ -128,6 +134,12 @@ fun PedidosMeseroScreen(
                                 yaServidos.forEach { linea -> LineaComandaMesero(linea) }
                             }
                             HorizontalDivider(color = LilaClaro)
+                            if (pedido.estado == "PENDIENTE" || pedido.estado == "ENTREGADO") {
+                                OutlinedButton(
+                                    onClick = { onAgregarExtra(pedido) },
+                                    enabled = estado.cambiandoId == null && !estado.cargando
+                                ) { Text("+ Agregar productos al pedido #${pedido.id}") }
+                            }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text("Total: ${pedido.totalCentimos.comoSoles()}",
                                     modifier = Modifier.weight(1f),

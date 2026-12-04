@@ -21,13 +21,13 @@ interface PerlaApiService {
     suspend fun darDeBajaPlato(@Header("Authorization") autorizacion: String, @Path("id") id: Int): Response<Unit>
 
     @POST("api/v1/pedidos")
-    suspend fun registrarPedido(@Body pedido: PedidoCrearDto): Response<PedidoDetalleDto>
+    suspend fun registrarPedido(@Header("Authorization") autorizacion: String, @Body pedido: PedidoCrearDto): Response<PedidoDetalleDto>
 
     @GET("api/v1/pedidos/ticket/{clave}")
     suspend fun consultarTicket(@Path("clave") clave: String): Response<PedidoDetalleDto>
 
     @POST("api/v1/pedidos/{id}/ampliaciones")
-    suspend fun ampliarPedido(@Path("id") id: Long, @Body ampliacion: PedidoAmpliacionDto): Response<PedidoDetalleDto>
+    suspend fun ampliarPedido(@Header("Authorization") autorizacion: String, @Path("id") id: Long, @Body ampliacion: PedidoAmpliacionDto): Response<PedidoDetalleDto>
 
     // Solo personal autenticado: no exponer las comandas de otras mesas a los clientes.
     @GET("api/v1/pedidos")

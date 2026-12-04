@@ -1,8 +1,10 @@
 package pe.laperla.perlaorder.server.db
 
 import at.favre.lib.crypto.bcrypt.BCrypt
+import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.update
 import org.slf4j.LoggerFactory
 import pe.laperla.perlaorder.server.auth.COSTO_BCRYPT
 import pe.laperla.perlaorder.server.config.AdminInicial
@@ -11,8 +13,9 @@ import java.time.Clock
 import java.util.UUID
 
 /**
- * Datos mínimos para que el servidor sea utilizable recién instalado. Cada bloque se
- * ejecuta solo si su tabla está vacía, por lo que es seguro en cada arranque.
+ * Carta de demostración del restaurante. Se aplica una sola vez por base de datos,
+ * incluso si ya existían los siete platos anteriores, y conserva las ediciones del administrador.
+ * No se toca pedidos, usuarios, contraseñas ni los indicadores de baja/disponibilidad.
  */
 object Semilla {
     private val log = LoggerFactory.getLogger(Semilla::class.java)
@@ -25,6 +28,7 @@ object Semilla {
         val alergenos: String,
         val porcion: String,
         val precioCentimos: Long,
+        val imagenUrl: String,
     )
 
     suspend fun aplicar(bd: BaseDeDatos, admin: AdminInicial, reloj: Clock) = bd.escribir {
@@ -47,24 +51,61 @@ object Semilla {
                     it[revision] = 1L
                 }
             }
+        }
+
+        // El marcador evita que el siguiente reinicio restaure URLs que Administración
+        // quitó deliberadamente o vuelva a agregar platos dados de baja.
+        if (VersionCartaDemo.selectAll().empty()) {
+            val existentes = Platos.selectAll().toList()
+            val revisionActual = Sincronizacion.selectAll().where { Sincronizacion.id eq 1 }
+                .single()[Sincronizacion.revision]
+            val nuevaRevision = revisionActual + 1L
+            var cambios = 0
+
             cartaInicial.forEach { plato ->
-                Platos.insert {
-                    it[categoriaId] = plato.categoriaId
-                    it[nombre] = plato.nombre
-                    it[descripcion] = plato.descripcion
-                    it[ingredientes] = plato.ingredientes
-                    it[alergenos] = plato.alergenos
-                    it[porcion] = plato.porcion
-                    it[precioCentimos] = plato.precioCentimos
-                    it[revision] = 1L
-                    it[actualizadoEn] = ahora
+                val previo = existentes.firstOrNull { fila ->
+                    fila[Platos.nombre].trim().equals(plato.nombre, ignoreCase = true)
+                }
+                if (previo == null) {
+                    Platos.insert {
+                        it[categoriaId] = plato.categoriaId
+                        it[nombre] = plato.nombre
+                        it[descripcion] = plato.descripcion
+                        it[ingredientes] = plato.ingredientes
+                        it[alergenos] = plato.alergenos
+                        it[porcion] = plato.porcion
+                        it[precioCentimos] = plato.precioCentimos
+                        it[imagenUrl] = plato.imagenUrl
+                        it[revision] = nuevaRevision
+                        it[actualizadoEn] = ahora
+                    }
+                    cambios++
+                } else if (previo[Platos.imagenUrl].isNullOrBlank()) {
+                    // Completa solamente la foto que falta; mantiene precio, categoría,
+                    // descripción y las opciones activo/agotado de los platos existentes.
+                    Platos.update({ Platos.id eq previo[Platos.id] }) { fila ->
+                        fila[imagenUrl] = plato.imagenUrl
+                        fila[revision] = nuevaRevision
+                        fila[actualizadoEn] = ahora
+                    }
+                    cambios++
                 }
             }
+
+            if (cambios > 0) {
+                Sincronizacion.update({ Sincronizacion.id eq 1 }) {
+                    it[revision] = nuevaRevision
+                }
+            }
+            VersionCartaDemo.insert {
+                it[id] = 1
+                it[version] = 1
+            }
+            log.info("Carta de ejemplo preparada: {} altas o fotografías completadas", cambios)
         }
 
         if (Usuarios.selectAll().empty()) {
             val contrasena = admin.contrasena ?: contrasenaAleatoria().also {
-                // Única vez que una contraseña aparece en claro: es temporal y debe cambiarse.
                 log.warn("Administrador inicial creado -> usuario: {}  contraseña temporal: {}", admin.usuario, it)
             }
             Usuarios.insert {
@@ -81,20 +122,26 @@ object Semilla {
         return (1..14).map { alfabeto[azar.nextInt(alfabeto.length)] }.joinToString("")
     }
 
+    // Imágenes reales de Wikimedia Commons; atribuciones en docs/Carta_Demo_Imagenes.md.
+    // Precios ilustrativos: los originales se conservaron sin cambios.
     private val cartaInicial = listOf(
-        PlatoSemilla(1, "Papa rellena", "Papa prensada rellena de carne, dorada al momento.",
-            "Papa, carne molida, cebolla, huevo, aceituna", "Huevo", "Personal", 800),
-        PlatoSemilla(1, "Causa limeña", "Causa de papa amarilla con pollo y palta.",
-            "Papa amarilla, pollo, palta, mayonesa, limón", "Huevo", "Personal", 1200),
-        PlatoSemilla(2, "Lomo saltado", "Lomo fino salteado al wok con papas fritas y arroz.",
-            "Lomo de res, cebolla, tomate, sillao, papa, arroz", "Soya", "Personal", 2800),
-        PlatoSemilla(2, "Ají de gallina", "Gallina deshilachada en crema de ají amarillo.",
-            "Gallina, ají amarillo, pan, leche, pecanas, arroz", "Lácteos, gluten, frutos secos", "Personal", 2200),
-        PlatoSemilla(2, "Arroz con pollo", "Arroz verde con culantro, pollo y salsa criolla.",
-            "Arroz, pollo, culantro, arveja, zanahoria", "", "Para compartir", 3600),
-        PlatoSemilla(3, "Chicha morada", "Bebida de maíz morado preparada en casa.",
-            "Maíz morado, piña, canela, limón", "", "Vaso 400 ml", 600),
-        PlatoSemilla(3, "Limonada", "Limonada fresca del día.",
-            "Limón, agua, azúcar", "", "Jarra 1 L", 1200),
+        PlatoSemilla(1, "Papa rellena", "Papa prensada rellena de carne, dorada al momento.", "Papa, carne molida, cebolla, huevo, aceituna", "Huevo", "Personal", 800L, "https://commons.wikimedia.org/wiki/Special:FilePath/Papa_rellena_Queirolo.jpg?width=640"),
+        PlatoSemilla(1, "Causa limeña", "Causa de papa amarilla con pollo y palta.", "Papa amarilla, pollo, palta, mayonesa, limón", "Huevo", "Personal", 1200L, "https://commons.wikimedia.org/wiki/Special:FilePath/Causa_lime%C3%B1a_2023.jpg?width=640"),
+        PlatoSemilla(2, "Lomo saltado", "Lomo fino salteado al wok con papas fritas y arroz.", "Lomo de res, cebolla, tomate, sillao, papa, arroz", "Soya", "Personal", 2800L, "https://commons.wikimedia.org/wiki/Special:FilePath/Lomo_saltado%2C_a_Peruvian_dish.jpg?width=640"),
+        PlatoSemilla(2, "Ají de gallina", "Gallina deshilachada en crema de ají amarillo.", "Gallina, ají amarillo, pan, leche, pecanas, arroz", "Lácteos, gluten, frutos secos", "Personal", 2200L, "https://commons.wikimedia.org/wiki/Special:FilePath/Aj%C3%AD_de_gallina.jpg?width=640"),
+        PlatoSemilla(2, "Arroz con pollo", "Arroz verde con culantro, pollo y salsa criolla.", "Arroz, pollo, culantro, arveja, zanahoria", "", "Para compartir", 3600L, "https://commons.wikimedia.org/wiki/Special:FilePath/Arroz_con_pollo_peruano.jpg?width=640"),
+        PlatoSemilla(3, "Chicha morada", "Bebida de maíz morado preparada en casa.", "Maíz morado, piña, canela, limón", "", "Vaso 400 ml", 600L, "https://commons.wikimedia.org/wiki/Special:FilePath/Chicha_morada.jpg?width=640"),
+        PlatoSemilla(3, "Limonada", "Limonada fresca del día.", "Limón, agua, azúcar", "", "Jarra 1 L", 1200L, "https://commons.wikimedia.org/wiki/Special:FilePath/Limonada.jpg?width=640"),
+        PlatoSemilla(1, "Papa a la huancaína", "Papas sancochadas con crema de ají amarillo y queso.", "Papa, queso fresco, ají amarillo, leche, galletas", "Lácteos, gluten", "Porción", 1400L, "https://commons.wikimedia.org/wiki/Special:FilePath/Papa_a_la_huancaina.jpg?width=640"),
+        PlatoSemilla(1, "Ceviche clásico", "Pescado fresco marinado con limón y cebolla.", "Pescado, limón, cebolla, ají, camote, choclo", "Pescado", "Personal", 2900L, "https://commons.wikimedia.org/wiki/Special:FilePath/Ceviche_cl%C3%A1sico.jpg?width=640"),
+        PlatoSemilla(1, "Anticuchos", "Brochetas de corazón de res con papa y choclo.", "Corazón de res, ají panca, papa, choclo", "", "2 palitos", 2200L, "https://commons.wikimedia.org/wiki/Special:FilePath/Anticuchos_peruanos.jpg?width=640"),
+        PlatoSemilla(1, "Ocopa arequipeña", "Papas con salsa de huacatay, maní y queso.", "Papa, huacatay, maní, queso fresco, ají", "Maní, lácteos", "Porción", 1600L, "https://commons.wikimedia.org/wiki/Special:FilePath/Ocopa_%28Peru%29.JPG?width=640"),
+        PlatoSemilla(2, "Pollo a la brasa", "Cuarto de pollo asado con papas fritas y ensalada.", "Pollo, papa, lechuga, tomate, especias", "", "1/4 de pollo", 2600L, "https://commons.wikimedia.org/wiki/Special:FilePath/Un_cuarto_de_Pollo_a_la_Brasa.JPG?width=640"),
+        PlatoSemilla(2, "Arroz chaufa", "Arroz salteado al estilo chifa con huevo y cebolla china.", "Arroz, huevo, pollo, sillao, cebolla china", "Huevo, soya", "Personal", 2500L, "https://commons.wikimedia.org/wiki/Special:FilePath/Arroz_chaufa.JPG?width=640"),
+        PlatoSemilla(2, "Tallarines verdes", "Pasta con salsa de albahaca y espinaca, acompañada de papa.", "Fideos, albahaca, espinaca, queso, leche", "Gluten, lácteos", "Personal", 2400L, "https://commons.wikimedia.org/wiki/Special:FilePath/Tallarines_verdes.jpg?width=640"),
+        PlatoSemilla(3, "Refresco de maracuyá", "Bebida refrescante de maracuyá.", "Maracuyá, agua, azúcar", "", "Vaso 400 ml", 800L, "https://commons.wikimedia.org/wiki/Special:FilePath/Maracuy%C3%A1_%28jugo_de_fruta_tropical%29.jpg?width=640"),
+        PlatoSemilla(3, "Emoliente", "Infusión tradicional peruana con hierbas y limón.", "Cebada, linaza, hierbas, limón", "", "Vaso 400 ml", 700L, "https://commons.wikimedia.org/wiki/Special:FilePath/Emol.jpg?width=640"),
+        PlatoSemilla(3, "Inca Kola", "Gaseosa amarilla peruana.", "Bebida gasificada", "", "Botella 500 ml", 700L, "https://commons.wikimedia.org/wiki/Special:FilePath/Inca_Kola.jpg?width=640"),
+        PlatoSemilla(3, "Jugo de naranja", "Jugo natural de naranja recién exprimida.", "Naranja", "", "Vaso 400 ml", 900L, "https://commons.wikimedia.org/wiki/Special:FilePath/Jugo_de_naranja_2.JPG?width=640"),
     )
 }

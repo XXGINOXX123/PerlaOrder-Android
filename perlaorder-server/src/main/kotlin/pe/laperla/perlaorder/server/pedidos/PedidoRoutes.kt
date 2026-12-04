@@ -17,13 +17,6 @@ import pe.laperla.perlaorder.server.plugins.usuarioCon
 
 fun Route.rutasDePedidos(pedidos: PedidoRepository) {
     route("/pedidos") {
-        // Pública: la envía la tablet de la mesa, sin datos del comensal (RNF-10).
-        post {
-            val resultado = pedidos.registrar(call.receive<PedidoCrearRequest>())
-            // 201 si se creó; 200 si era el reenvío de un pedido ya registrado.
-            call.respond(if (resultado.creado) HttpStatusCode.Created else HttpStatusCode.OK, resultado.pedido)
-        }
-
         // No requiere sesión; la clave UUID aleatoria del pedido actúa como secreto de consulta.
         // Solo devuelve id y estado, nunca información de otras mesas.
         get("/estado/{clave}") {
@@ -35,13 +28,19 @@ fun Route.rutasDePedidos(pedidos: PedidoRepository) {
         get("/ticket/{clave}") {
             call.respond(pedidos.consultarTicket(call.parameters["clave"].orEmpty()))
         }
-        post("/{id}/ampliaciones") {
-            val pedidoId = call.parameters["id"]?.toLongOrNull()
-                ?: throw ValidacionException("id", "Pedido inválido.")
-            call.respond(pedidos.ampliar(pedidoId, call.receive<PedidoAmpliacionRequest>()))
-        }
-
         authenticate(AUTH_PERSONAL) {
+            // El comensal solo consulta la carta. El personal registra las comandas.
+            post {
+                call.usuarioCon(Rol.ADMIN, Rol.COLABORADOR)
+                val resultado = pedidos.registrar(call.receive<PedidoCrearRequest>())
+                call.respond(if (resultado.creado) HttpStatusCode.Created else HttpStatusCode.OK, resultado.pedido)
+            }
+            post("/{id}/ampliaciones") {
+                call.usuarioCon(Rol.ADMIN, Rol.COLABORADOR)
+                val pedidoId = call.parameters["id"]?.toLongOrNull()
+                    ?: throw ValidacionException("id", "Pedido inválido.")
+                call.respond(pedidos.ampliar(pedidoId, call.receive<PedidoAmpliacionRequest>(), autorizadoPersonal = true))
+            }
             get {
                 call.usuarioCon(Rol.ADMIN, Rol.COLABORADOR)
                 val estado = call.request.queryParameters["estado"]?.let { texto ->

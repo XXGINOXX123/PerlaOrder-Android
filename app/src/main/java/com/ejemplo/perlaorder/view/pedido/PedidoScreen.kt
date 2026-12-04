@@ -42,7 +42,7 @@ fun PedidoScreen(
     onCantidad: (Long, Int) -> Unit,
     onConfirmar: (Int) -> Unit
 ) {
-    var mesaTexto by remember { mutableStateOf("1") }
+    var mesaTexto by remember { mutableStateOf("") }
     LaunchedEffect(ampliando?.id) {
         if (ampliando != null) mesaTexto = ampliando.mesa.toString()
     }
@@ -56,7 +56,7 @@ fun PedidoScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = if (soloTicket) "Tu ticket" else "Mi pedido",
+                    text = if (soloTicket) "Ticket" else "Comanda del mesero",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MarronMadera,
                     modifier = Modifier.weight(1f)
@@ -109,7 +109,7 @@ fun PedidoScreen(
 
                     if (pedido.lineas.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("Tu pedido está vacío. Agrega platos desde la carta.", color = MarronMadera)
+                            Text("La comanda está vacía. Selecciona platos desde la carta.", color = MarronMadera)
                         }
                     } else {
                         LazyColumn(
@@ -243,7 +243,7 @@ fun PedidoScreen(
                             style = MaterialTheme.typography.bodySmall, color = MarronMadera)
                     }
                     Text(
-                        "El importe es referencial. El pago se realiza en el restaurante.",
+                        "Confirma la mesa antes de guardar. El cobro se registra desde Mesero.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MarronMadera
                     )

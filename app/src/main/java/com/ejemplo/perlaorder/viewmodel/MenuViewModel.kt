@@ -8,6 +8,7 @@ import com.ejemplo.perlaorder.repository.ErrorHttp
 import com.ejemplo.perlaorder.repository.MenuRepository
 import com.ejemplo.perlaorder.repository.SesionRequerida
 import com.ejemplo.perlaorder.util.ValidadorPlato
+import com.ejemplo.perlaorder.util.errorUrlImagen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -107,19 +108,37 @@ class MenuViewModel(private val repositorio: MenuRepository) : ViewModel() {
     private val _pedidoAmpliar = MutableStateFlow<PedidoDetalleDto?>(null)
     val pedidoAmpliar: StateFlow<PedidoDetalleDto?> = _pedidoAmpliar.asStateFlow()
 
-    fun puedeAmpliarTicket(id: Long): Boolean = repositorio.puedeAmpliarTicket(id)
+    private val _confirmacionesMesero = MutableStateFlow(0)
+    val confirmacionesMesero: StateFlow<Int> = _confirmacionesMesero.asStateFlow()
+
+    fun puedeAmpliarTicket(id: Long): Boolean = repositorio.haySesion
+
+    fun iniciarPedidoMesero() {
+        if (!repositorio.haySesion) { solicitarAccesoAdministrativo(); return }
+        _pedidoAmpliar.value = null
+        clavePedido = null
+        viewModelScope.launch { repositorio.vaciarPedido() }
+    }
+
+    fun cancelarPedidoMesero() {
+        _pedidoAmpliar.value = null
+        clavePedido = null
+        viewModelScope.launch { repositorio.vaciarPedido() }
+    }
 
     fun elegirAmpliacion(ticket: PedidoDetalleDto) {
         if (ticket.estado != "PENDIENTE" && ticket.estado != "ENTREGADO") {
             _mensajePedido.value = "Solo se agregan productos a pedidos pendientes o servidos."
             return
         }
-        if (!puedeAmpliarTicket(ticket.id)) {
-            _mensajePedido.value = "Este ticket antiguo no tiene su clave privada. Solicita al personal cerrar el pedido."
+        if (!repositorio.haySesion) {
+            _mensajePedido.value = "Inicia sesión como mesero antes de agregar productos."
+            solicitarAccesoAdministrativo()
             return
         }
         _pedidoAmpliar.value = ticket
         clavePedido = null
+        viewModelScope.launch { repositorio.vaciarPedido() }
     }
     fun cancelarAmpliacion() {
         _pedidoAmpliar.value = null
@@ -213,9 +232,8 @@ class MenuViewModel(private val repositorio: MenuRepository) : ViewModel() {
 
     fun consumirMensajePedido() { _mensajePedido.value = null }
     fun agregarAlCarrito(plato: Plato) = viewModelScope.launch {
-        // El ticket ya está confirmado: nuevos productos SOLO en modo ampliación.
-        if (_misPedidos.value.isNotEmpty() && _pedidoAmpliar.value == null) {
-            _mensajePedido.value = "Ya tienes un pedido activo. Usa «Agregar más productos» desde tu ticket."
+        if (!repositorio.haySesion) {
+            _mensajePedido.value = "Solo el personal puede registrar pedidos."
             return@launch
         }
         runCatching { repositorio.agregarAlPedido(plato) }
@@ -228,16 +246,17 @@ class MenuViewModel(private val repositorio: MenuRepository) : ViewModel() {
     }
     fun confirmarPedido(mesa: Int) {
         if (_enviandoPedido.value) return
+        if (!repositorio.haySesion) {
+            _mensajePedido.value = "Inicia sesión como mesero para confirmar una comanda."
+            solicitarAccesoAdministrativo()
+            return
+        }
         val lineas = pedido.value.lineas
         if (lineas.isEmpty()) { _mensajePedido.value = "El carrito está vacío."; return }
         if (mesa !in 1..20) { _mensajePedido.value = "La mesa debe estar entre 1 y 20."; return }
         val ampliacion = _pedidoAmpliar.value
         if (ampliacion != null && ampliacion.mesa != mesa) {
             _mensajePedido.value = "La ampliación corresponde a la mesa ${ampliacion.mesa}."
-            return
-        }
-        if (ampliacion == null && repositorio.pedidosDelCliente().isNotEmpty()) {
-            _mensajePedido.value = "Ya hay un ticket activo en esta tablet. Abre el ticket y pulsa «Agregar más productos»."
             return
         }
         val clave = clavePedido ?: UUID.randomUUID().toString().also { clavePedido = it }
@@ -252,6 +271,7 @@ class MenuViewModel(private val repositorio: MenuRepository) : ViewModel() {
                     _misPedidos.value = repositorio.pedidosDelCliente()
                     _mensajePedido.value = if (ampliacion == null) "Pedido #$id confirmado correctamente."
                         else "Productos agregados al pedido #$id. Total actualizado."
+                    _confirmacionesMesero.value += 1
                 }
                 .onFailure { e ->
                     _mensajePedido.value = "No se pudo confirmar el pedido: ${e.message}. Puede reintentar."
@@ -358,11 +378,12 @@ class MenuViewModel(private val repositorio: MenuRepository) : ViewModel() {
      * Retorna true si pasó las validaciones y la petición se envió.
      * El formulario se limpia cuando el servidor confirma el alta (platosRegistrados aumenta).
      */
-    fun agregarPlato(nombre: String, descripcion: String, precioTexto: String, categoriaId: Int?): Boolean {
+    fun agregarPlato(nombre: String, descripcion: String, precioTexto: String, categoriaId: Int?, imagenUrl: String): Boolean {
         ValidadorPlato.errorNombre(nombre)?.let { mensajeError.value = it; return false }
         val precio = ValidadorPlato.precioACentimos(precioTexto)
         if (precio.isFailure) { mensajeError.value = precio.exceptionOrNull()?.message; return false }
         if (categoriaId == null) { mensajeError.value = "Seleccione una categoría."; return false }
+        errorUrlImagen(imagenUrl)?.let { mensajeError.value = it; return false }
         mensajeError.value = null
 
         // El servidor solo acepta altas de un administrador con sesión iniciada.
@@ -379,7 +400,8 @@ class MenuViewModel(private val repositorio: MenuRepository) : ViewModel() {
             ingredientes = "Por definir",
             alergenos = "Por confirmar",
             porcion = "Personal",
-            precioCentimos = precio.getOrThrow()
+            precioCentimos = precio.getOrThrow(),
+            imagenUrl = imagenUrl.trim().ifBlank { null }
         )
         ejecutar("Guardando plato...") {
             repositorio.registrarPlatoEnServidor(plato).fold(
@@ -395,17 +417,22 @@ class MenuViewModel(private val repositorio: MenuRepository) : ViewModel() {
 
     // ---- UPDATE: PUT /api/v1/platos/{id} ----
     /** Retorna el mensaje de error de validación, o null si la petición se envió. */
-    fun editarPlato(plato: Plato, nombre: String, precioTexto: String): String? {
+    fun editarPlato(plato: Plato, nombre: String, precioTexto: String, imagenUrl: String): String? {
         ValidadorPlato.errorNombre(nombre)?.let { return it }
         val precio = ValidadorPlato.precioACentimos(precioTexto)
         if (precio.isFailure) return precio.exceptionOrNull()?.message
+        errorUrlImagen(imagenUrl)?.let { return it }
         if (!repositorio.haySesion) {
             gestion.update { it.copy(mostrarLogin = true, errorLogin = null) }
             return "Inicie sesión como administrador para guardar los cambios."
         }
         if (operacion.value is EstadoOperacion.Cargando) return "Espere a que termine la operación en curso."
 
-        val editado = plato.copy(nombre = nombre.trim(), precioCentimos = precio.getOrThrow())
+        val editado = plato.copy(
+            nombre = nombre.trim(),
+            precioCentimos = precio.getOrThrow(),
+            imagenUrl = imagenUrl.trim().ifBlank { null }
+        )
         ejecutar("Guardando cambios...") {
             repositorio.actualizarPlatoEnServidor(editado).fold(
                 onSuccess = { actualizado -> EstadoOperacion.Exito("Plato «${actualizado.nombre}» actualizado en el servidor.") },

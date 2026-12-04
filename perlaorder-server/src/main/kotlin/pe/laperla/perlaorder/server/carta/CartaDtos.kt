@@ -61,6 +61,8 @@ data class PlatoActualizarRequest(
     val ingredientes: String? = null,
     val alergenos: String? = null,
     val porcion: String? = null,
+    // null = conservar; "" = eliminar la imagen actual.
+    val imagenUrl: String? = null,
 )
 
 @Serializable

@@ -61,7 +61,11 @@ class ApiTest {
         val inicial = cliente.get("/api/v1/carta").body<CartaSyncResponse>()
         assertTrue(inicial.completa)
         assertEquals(3, inicial.categorias.size)
-        assertEquals(7, inicial.platos.size)
+        assertEquals(18, inicial.platos.size)
+        assertEquals(6, inicial.platos.count { it.categoriaId == 1 })
+        assertEquals(6, inicial.platos.count { it.categoriaId == 2 })
+        assertEquals(6, inicial.platos.count { it.categoriaId == 3 })
+        assertTrue(inicial.platos.all { !it.imagenUrl.isNullOrBlank() })
 
         val token = cliente.iniciarSesion(CLAVE_ADMIN).body<LoginResponse>().token
         val edicion = cliente.put("/api/v1/platos/1") {
@@ -111,6 +115,50 @@ class ApiTest {
             setBody(nuevoPlato)
         }
         assertEquals(HttpStatusCode.Created, creado.status)
+    }
+
+    @Test
+    fun `admin puede crear cambiar y quitar la URL de imagen`() = testApplication {
+        application { modulo(configuracionDePrueba()) }
+        val cliente = clienteJson()
+        val token = cliente.iniciarSesion(CLAVE_ADMIN).body<LoginResponse>().token
+        val url = "https://images.example.org/platos/arroz.jpg"
+
+        val alta = cliente.post("/api/v1/platos") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(PlatoCrearRequest(
+                categoriaId = 1, nombre = "Arroz especial", precioCentimos = 2300,
+                imagenUrl = url
+            ))
+        }
+        assertEquals(HttpStatusCode.Created, alta.status)
+        val creado = alta.body<pe.laperla.perlaorder.server.carta.PlatoDto>()
+        assertEquals(url, creado.imagenUrl)
+
+        val nuevaUrl = "https://images.example.org/platos/arroz-nuevo.png"
+        val modificado = cliente.put("/api/v1/platos/${creado.id}") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(PlatoActualizarRequest(imagenUrl = nuevaUrl))
+        }
+        assertEquals(HttpStatusCode.OK, modificado.status)
+        assertEquals(nuevaUrl, modificado.body<pe.laperla.perlaorder.server.carta.PlatoDto>().imagenUrl)
+
+        val sinFoto = cliente.put("/api/v1/platos/${creado.id}") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(PlatoActualizarRequest(imagenUrl = ""))
+        }
+        assertEquals(HttpStatusCode.OK, sinFoto.status)
+        assertEquals(null, sinFoto.body<pe.laperla.perlaorder.server.carta.PlatoDto>().imagenUrl)
+
+        val insegura = cliente.put("/api/v1/platos/${creado.id}") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(PlatoActualizarRequest(imagenUrl = "http://example.com/imagen.jpg"))
+        }
+        assertEquals(HttpStatusCode.UnprocessableEntity, insegura.status)
     }
 
     @Test
@@ -188,9 +236,10 @@ class ApiTest {
         assertTrue(servido.items.all { it.servido })
 
         val extra = PedidoAmpliacionRequest(
-            clavePedido, UUID.randomUUID().toString(), listOf(PedidoItemRequest(6, 1))
+            "", UUID.randomUUID().toString(), listOf(PedidoItemRequest(6, 1))
         )
         val agregado = cliente.post("/api/v1/pedidos/${creado.id}/ampliaciones") {
+            bearerAuth(token)
             contentType(ContentType.Application.Json)
             setBody(extra)
         }.body<PedidoDto>()
@@ -204,6 +253,7 @@ class ApiTest {
         assertEquals(EstadoPedido.PENDIENTE, agregado.estado)
 
         val reintento = cliente.post("/api/v1/pedidos/${creado.id}/ampliaciones") {
+            bearerAuth(token)
             contentType(ContentType.Application.Json)
             setBody(extra)
         }.body<PedidoDto>()
@@ -226,6 +276,7 @@ class ApiTest {
             setBody(EstadoPedidoRequest(EstadoPedido.PAGADO))
         }
         val cerrado = cliente.post("/api/v1/pedidos/${creado.id}/ampliaciones") {
+            bearerAuth(token)
             contentType(ContentType.Application.Json)
             setBody(extra.copy(claveOperacion = UUID.randomUUID().toString()))
         }
@@ -239,6 +290,7 @@ class ApiTest {
         assertEquals(HttpStatusCode.Created, nuevo.status)
         val nuevoPendiente = nuevo.body<PedidoDto>()
         val conExtraPendiente = cliente.post("/api/v1/pedidos/${nuevoPendiente.id}/ampliaciones") {
+            bearerAuth(token)
             contentType(ContentType.Application.Json)
             setBody(PedidoAmpliacionRequest(
                 nuevaClave, UUID.randomUUID().toString(), listOf(PedidoItemRequest(6, 1))
@@ -248,6 +300,25 @@ class ApiTest {
         assertFalse(conExtraPendiente.items[0].servido)
         assertFalse(conExtraPendiente.items[1].servido)
         assertEquals(2, conExtraPendiente.items[1].ronda)
+    }
+
+    @Test
+    fun `solo el personal puede registrar pedidos y adicionales`() = testApplication {
+        application { modulo(configuracionDePrueba()) }
+        val cliente = clienteJson()
+        val req = PedidoCrearRequest(UUID.randomUUID().toString(), 1, listOf(PedidoItemRequest(1, 1)))
+        val noAutenticado = cliente.post("/api/v1/pedidos") {
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }
+        assertEquals(HttpStatusCode.Unauthorized, noAutenticado.status)
+
+        val creado = cliente.enviarPedido(req).body<PedidoDto>()
+        val extra = cliente.post("/api/v1/pedidos/${creado.id}/ampliaciones") {
+            contentType(ContentType.Application.Json)
+            setBody(PedidoAmpliacionRequest("", UUID.randomUUID().toString(), listOf(PedidoItemRequest(6, 1))))
+        }
+        assertEquals(HttpStatusCode.Unauthorized, extra.status)
     }
 
     // ------------------------------------------------------------------ utilidades
@@ -261,11 +332,14 @@ class ApiTest {
             setBody(LoginRequest(usuario = "admin", contrasena = contrasena))
         }
 
-    private suspend fun HttpClient.enviarPedido(pedido: PedidoCrearRequest): HttpResponse =
-        post("/api/v1/pedidos") {
+    private suspend fun HttpClient.enviarPedido(pedido: PedidoCrearRequest): HttpResponse {
+        val token = iniciarSesion(CLAVE_ADMIN).body<LoginResponse>().token
+        return post("/api/v1/pedidos") {
+            bearerAuth(token)
             contentType(ContentType.Application.Json)
             setBody(pedido)
         }
+    }
 
     /** Cada prueba usa su propio archivo SQLite temporal: no comparten estado. */
     private fun configuracionDePrueba(): AppConfig {

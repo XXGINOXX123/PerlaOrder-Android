@@ -19,6 +19,7 @@ import pe.laperla.perlaorder.server.db.Platos
 import pe.laperla.perlaorder.server.db.Sincronizacion
 import pe.laperla.perlaorder.server.db.Usuarios
 import java.time.Clock
+import java.net.URI
 
 /**
  * Carta del restaurante: lectura incremental para las tablets y mantenimiento para el personal.
@@ -73,13 +74,25 @@ class CartaRepository(
             .map(::aPlatoDto)
     }
 
+    /** Solo acepta URL HTTPS con host; no se almacenan imágenes en SQLite. */
+    private fun Validador.validarUrlImagen(url: String?) {
+        val valor = url?.trim().orEmpty()
+        if (valor.isEmpty()) return
+        exigir(valor.length <= 255, "imagenUrl") { "La URL de imagen no puede superar 255 caracteres." }
+        val direccion = runCatching { URI(valor) }.getOrNull()
+        exigir(direccion != null && direccion.scheme.equals("https", ignoreCase = true) &&
+            !direccion.host.isNullOrBlank() && direccion.userInfo == null, "imagenUrl") {
+            "La imagen debe tener una URL HTTPS válida."
+        }
+    }
+
     suspend fun crear(solicitud: PlatoCrearRequest, usuarioId: Int): PlatoDto {
         val nombreLimpio = solicitud.nombre.trim()
         validar {
             validarNombre(nombreLimpio)
             validarPrecio(solicitud.precioCentimos)
             validarTextos(solicitud.descripcion, solicitud.ingredientes, solicitud.alergenos, solicitud.porcion)
-            exigir((solicitud.imagenUrl?.length ?: 0) <= 255, "imagenUrl") { "La referencia de la imagen es demasiado larga." }
+            validarUrlImagen(solicitud.imagenUrl)
         }
         return bd.escribir {
             exigirCategoria(solicitud.categoriaId)
@@ -108,11 +121,14 @@ class CartaRepository(
             nombreLimpio?.let { validarNombre(it) }
             solicitud.precioCentimos?.let { validarPrecio(it) }
             validarTextos(solicitud.descripcion, solicitud.ingredientes, solicitud.alergenos, solicitud.porcion)
+            validarUrlImagen(solicitud.imagenUrl)
         }
         return bd.escribir {
             val actual = filaDePlato(platoId)
             solicitud.categoriaId?.let { exigirCategoria(it) }
 
+            // Imagen: null = no cambiar; cadena vacía = quitar foto.
+            val imagenNormalizada = solicitud.imagenUrl?.trim()?.ifBlank { null }
             // Solo se auditan los campos que realmente cambiaron (RN-06).
             val cambios = buildList<Triple<String, String, String>> {
                 fun comparar(campo: String, anterior: Any, nuevo: Any?) {
@@ -125,6 +141,9 @@ class CartaRepository(
                 comparar("ingredientes", actual[Platos.ingredientes], solicitud.ingredientes?.trim())
                 comparar("alergenos", actual[Platos.alergenos], solicitud.alergenos?.trim())
                 comparar("porcion", actual[Platos.porcion], solicitud.porcion?.trim())
+                if (solicitud.imagenUrl != null && imagenNormalizada != actual[Platos.imagenUrl]) {
+                    add(Triple("imagen_url", actual[Platos.imagenUrl].orEmpty(), imagenNormalizada.orEmpty()))
+                }
             }
             // Petición sin cambios efectivos: no se consume una revisión ni se ensucia el historial.
             if (cambios.isEmpty()) return@escribir aPlatoDto(actual)
@@ -139,6 +158,7 @@ class CartaRepository(
                 solicitud.ingredientes?.let { fila[ingredientes] = it.trim() }
                 solicitud.alergenos?.let { fila[alergenos] = it.trim() }
                 solicitud.porcion?.let { fila[porcion] = it.trim() }
+                if (solicitud.imagenUrl != null) fila[imagenUrl] = imagenNormalizada
                 fila[revision] = nuevaRevision
                 fila[actualizadoEn] = ahora
             }

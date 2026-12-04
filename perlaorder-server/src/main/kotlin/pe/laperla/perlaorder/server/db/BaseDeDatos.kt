@@ -54,7 +54,7 @@ class BaseDeDatos private constructor(private val db: Database) {
 
             transaction(db) {
                 SchemaUtils.create(
-                    Sincronizacion, Categorias, Platos, Usuarios,
+                    Sincronizacion, VersionCartaDemo, Categorias, Platos, Usuarios,
                     HistorialCambios, Pedidos, PedidoItems,
                     EstadosLineasPedido, AmpliacionesPedido, RondasLineasPedido,
                 )

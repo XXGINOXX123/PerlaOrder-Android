@@ -30,6 +30,13 @@ object Sincronizacion : Table("sincronizacion") {
     override val primaryKey = PrimaryKey(id)
 }
 
+/** Marcador de migración de la carta demo: evita reintroducir fotos o platos tras una edición. */
+object VersionCartaDemo : Table("version_carta_demo") {
+    val id = integer("id")
+    val version = integer("version")
+    override val primaryKey = PrimaryKey(id)
+}
+
 object Categorias : Table("categorias") {
     val id = integer("id")
     val nombre = varchar("nombre", 60)

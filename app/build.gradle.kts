@@ -61,6 +61,9 @@ dependencies {
     implementation(libs.retrofit)
     implementation(libs.retrofit.converter.gson)    // objeto Kotlin <-> JSON
     implementation(libs.okhttp.logging)             // ver peticiones en Logcat
+    // Fotos de platos desde URL HTTPS, con caché y soporte para Compose.
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
 
     // --- Corrutinas + MVVM ---
     implementation(libs.kotlinx.coroutines.android)

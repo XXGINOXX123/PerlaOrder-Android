@@ -46,7 +46,9 @@ class MenuRepository(
             val solicitud = PedidoCrearDto(clave, mesa, lineas.map {
                 PedidoLineaCrearDto(it.platoId, it.cantidad, it.indicaciones)
             })
-            val respuesta = api.registrarPedido(solicitud)
+            val respuesta = llamarConSesion("POST /api/v1/pedidos") { autorizacion ->
+                api.registrarPedido(autorizacion, solicitud)
+            }.getOrElse { return Result.failure(it) }
             if (!respuesta.isSuccessful || respuesta.body() == null)
                 Result.failure(ErrorHttp(respuesta.code()))
             else {
@@ -71,14 +73,11 @@ class MenuRepository(
     /** Agrega nuevas líneas al mismo id, autenticado con la clave privada del ticket. */
     suspend fun ampliarPedido(id: Long, lineas: List<LineaPedido>, claveOperacion: String): Result<Long> {
         return try {
-            val clave = historialPedidosLocal.claveDe(id)
-                ?: return Result.failure(IllegalStateException("Este ticket antiguo no permite ampliaciones."))
-            val pedido = historialPedidosLocal.obtener().firstOrNull { it.id == id }
-                ?: return Result.failure(IllegalStateException("No hay ticket activo."))
-            require(pedido.estado == "PENDIENTE" || pedido.estado == "ENTREGADO") { "Solo se permiten extras en pedidos pendientes o servidos." }
             require(lineas.isNotEmpty()) { "Selecciona productos para agregar." }
-            val respuesta = api.ampliarPedido(id, PedidoAmpliacionDto(clave, claveOperacion,
-                lineas.map { PedidoLineaCrearDto(it.platoId, it.cantidad, it.indicaciones) }))
+            val respuesta = llamarConSesion("POST /api/v1/pedidos/$id/ampliaciones") { autorizacion ->
+                api.ampliarPedido(autorizacion, id, PedidoAmpliacionDto("", claveOperacion,
+                    lineas.map { PedidoLineaCrearDto(it.platoId, it.cantidad, it.indicaciones) }))
+            }.getOrElse { return Result.failure(it) }
             if (!respuesta.isSuccessful || respuesta.body() == null) {
                 Result.failure(ErrorHttp(respuesta.code()))
             } else {
@@ -235,7 +234,8 @@ class MenuRepository(
             descripcion = plato.descripcion,
             ingredientes = plato.ingredientes,
             alergenos = plato.alergenos,
-            porcion = plato.porcion
+            porcion = plato.porcion,
+            imagenUrl = plato.imagenUrl
         )
         return try {
             val respuesta = api.crearPlato("Bearer $token", solicitud)
@@ -339,7 +339,9 @@ class MenuRepository(
         descripcion = descripcion,
         ingredientes = ingredientes,
         alergenos = alergenos,
-        porcion = porcion
+        porcion = porcion,
+        // El servidor interpreta "" como quitar la foto; null significa conservar en PUT.
+        imagenUrl = imagenUrl ?: ""
     )
 
     // ---- Pedido (se usará en sprints posteriores) ----
