@@ -13,6 +13,12 @@ object RetrofitClient {
     // En una tablet física se usa la IP de la PC en la Wi-Fi (ej. 192.168.1.50).
     private const val BASE_URL = "http://10.0.2.2:8080/"
 
+    /** Convierte referencias internas de Ktor en URLs visibles desde esta tablet. */
+    fun direccionImagen(valor: String?): String? {
+        val ruta = valor?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return if (ruta.startsWith("/api/v1/imagenes/")) BASE_URL.trimEnd('/') + ruta else ruta
+    }
+
     /** Etiqueta para filtrar en Logcat: tag:PerlaAPI */
     const val TAG_HTTP = "PerlaAPI"
 

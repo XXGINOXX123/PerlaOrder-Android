@@ -1,13 +1,16 @@
 package pe.laperla.perlaorder.server.db
 
 import at.favre.lib.crypto.bcrypt.BCrypt
+import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
 import org.slf4j.LoggerFactory
 import pe.laperla.perlaorder.server.auth.COSTO_BCRYPT
 import pe.laperla.perlaorder.server.config.AdminInicial
+import pe.laperla.perlaorder.server.config.MeseroInicial
 import java.security.SecureRandom
 import java.time.Clock
 import java.util.UUID
@@ -19,6 +22,8 @@ import java.util.UUID
  */
 object Semilla {
     private val log = LoggerFactory.getLogger(Semilla::class.java)
+    private const val LONGITUD_MINIMA_CONTRASENA = 8
+    private const val LONGITUD_MAXIMA_USUARIO = 40
 
     private data class PlatoSemilla(
         val categoriaId: Int,
@@ -31,7 +36,12 @@ object Semilla {
         val imagenUrl: String,
     )
 
-    suspend fun aplicar(bd: BaseDeDatos, admin: AdminInicial, reloj: Clock) = bd.escribir {
+    suspend fun aplicar(
+        bd: BaseDeDatos,
+        admin: AdminInicial,
+        reloj: Clock,
+        mesero: MeseroInicial? = null,
+    ) = bd.escribir {
         val ahora = reloj.millis()
 
         if (Sincronizacion.selectAll().empty()) {
@@ -104,16 +114,87 @@ object Semilla {
             log.info("Carta de ejemplo preparada: {} altas o fotografías completadas", cambios)
         }
 
-        if (Usuarios.selectAll().empty()) {
-            val contrasena = admin.contrasena ?: contrasenaAleatoria().also {
-                log.warn("Administrador inicial creado -> usuario: {}  contraseña temporal: {}", admin.usuario, it)
+        // Migración v2: restaura SOLO la imagen ilustrativa de maracuyá que se
+        // sustituyó durante las pruebas de enlaces externos. No toca los archivos
+        // nuevos subidos a Ktor ni vuelve a aplicarse en los siguientes arranques.
+        val versionDemo = VersionCartaDemo.selectAll().singleOrNull()
+        if (versionDemo != null && versionDemo[VersionCartaDemo.version] < 2) {
+            val fila = Platos.selectAll().firstOrNull {
+                it[Platos.nombre].trim().equals("Refresco de maracuyá", ignoreCase = true)
             }
+            val urlOriginal = cartaInicial.first { it.nombre == "Refresco de maracuyá" }.imagenUrl
+            if (fila != null && fila[Platos.imagenUrl] != urlOriginal &&
+                !fila[Platos.imagenUrl].orEmpty().startsWith("/api/v1/imagenes/")) {
+                val revisionActual = Sincronizacion.selectAll().where { Sincronizacion.id eq 1 }
+                    .single()[Sincronizacion.revision]
+                val nuevaRevision = revisionActual + 1L
+                Platos.update({ Platos.id eq fila[Platos.id] }) { registro ->
+                    registro[imagenUrl] = urlOriginal
+                    registro[revision] = nuevaRevision
+                    registro[actualizadoEn] = ahora
+                }
+                Sincronizacion.update({ Sincronizacion.id eq 1 }) { it[revision] = nuevaRevision }
+                log.info("Fotografía predeterminada de maracuyá restaurada (una sola vez)")
+            }
+            VersionCartaDemo.update({ VersionCartaDemo.id eq 1 }) { it[version] = 2 }
+        }
+
+        // Las variables de entorno son la fuente de verdad de las cuentas del personal:
+        // si la contraseña está definida, se aplica en cada arranque (crea o restablece).
+        val claveAdmin = admin.contrasena
+        if (claveAdmin != null) {
+            fijarCuenta(admin.usuario, claveAdmin, Rol.ADMIN)
+        } else if (Usuarios.selectAll().where { Usuarios.rol eq Rol.ADMIN }.empty()) {
+            val temporal = contrasenaAleatoria()
+            // Única vez que una contraseña aparece en claro: es temporal y debe cambiarse.
+            log.warn("Administrador inicial creado -> usuario: {}  contraseña temporal: {}", admin.usuario, temporal)
+            fijarCuenta(admin.usuario, temporal, Rol.ADMIN)
+        }
+
+        mesero?.let { fijarCuenta(it.usuario, it.contrasena, Rol.COLABORADOR) }
+    }
+
+    /**
+     * Crea la cuenta o, si ya existe, le asigna la nueva contraseña, la reactiva y limpia el
+     * bloqueo por intentos fallidos (RN-07). Las demás cuentas del mismo rol se desactivan
+     * en lugar de borrarse, porque historial_cambios las referencia (RN-06).
+     */
+    private fun fijarCuenta(nombre: String, contrasena: String, rolDeCuenta: Rol) {
+        val usuarioNormalizado = nombre.trim().lowercase()
+        require(usuarioNormalizado.isNotEmpty() && usuarioNormalizado.length <= LONGITUD_MAXIMA_USUARIO) {
+            "El usuario $rolDeCuenta debe tener entre 1 y $LONGITUD_MAXIMA_USUARIO caracteres."
+        }
+        require(contrasena.length >= LONGITUD_MINIMA_CONTRASENA) {
+            "La contraseña de '$usuarioNormalizado' debe tener al menos $LONGITUD_MINIMA_CONTRASENA caracteres."
+        }
+        val hash = BCrypt.withDefaults().hashToString(COSTO_BCRYPT, contrasena.toCharArray())
+
+        val existente = Usuarios.selectAll().where { Usuarios.usuario eq usuarioNormalizado }.singleOrNull()
+        if (existente == null) {
             Usuarios.insert {
-                it[usuario] = admin.usuario.trim().lowercase()
-                it[hashContrasena] = BCrypt.withDefaults().hashToString(COSTO_BCRYPT, contrasena.toCharArray())
-                it[rol] = Rol.ADMIN
+                it[Usuarios.usuario] = usuarioNormalizado
+                it[Usuarios.hashContrasena] = hash
+                it[Usuarios.rol] = rolDeCuenta
+            }
+        } else {
+            Usuarios.update({ Usuarios.id eq existente[Usuarios.id] }) {
+                it[Usuarios.hashContrasena] = hash
+                it[Usuarios.rol] = rolDeCuenta
+                it[Usuarios.activo] = true
+                it[Usuarios.intentosFallidos] = 0
+                it[Usuarios.bloqueadoHasta] = null
             }
         }
+
+        val desactivadas = Usuarios.update({
+            (Usuarios.rol eq rolDeCuenta) and (Usuarios.usuario neq usuarioNormalizado) and (Usuarios.activo eq true)
+        }) {
+            it[Usuarios.activo] = false
+        }
+        if (desactivadas > 0) {
+            log.warn("Se desactivaron {} cuenta(s) anteriores con rol {}.", desactivadas, rolDeCuenta)
+        }
+        log.info("Credenciales aplicadas -> usuario: {}  rol: {}", usuarioNormalizado, rolDeCuenta)
     }
 
     private fun contrasenaAleatoria(): String {

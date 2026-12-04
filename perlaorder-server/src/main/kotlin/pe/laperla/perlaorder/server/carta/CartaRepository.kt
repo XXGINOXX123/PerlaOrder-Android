@@ -79,10 +79,13 @@ class CartaRepository(
         val valor = url?.trim().orEmpty()
         if (valor.isEmpty()) return
         exigir(valor.length <= 255, "imagenUrl") { "La URL de imagen no puede superar 255 caracteres." }
+        // Nuevas imágenes subidas por el administrador: ruta local, nunca URL arbitraria.
+        if (valor.matches(Regex("/api/v1/imagenes/[0-9a-f]{32}\\.(jpg|png|webp)"))) return
+        // Compatibilidad con URLs HTTPS existentes de la carta inicial.
         val direccion = runCatching { URI(valor) }.getOrNull()
         exigir(direccion != null && direccion.scheme.equals("https", ignoreCase = true) &&
             !direccion.host.isNullOrBlank() && direccion.userInfo == null, "imagenUrl") {
-            "La imagen debe tener una URL HTTPS válida."
+            "Seleccione una fotografía desde Administración."
         }
     }
 

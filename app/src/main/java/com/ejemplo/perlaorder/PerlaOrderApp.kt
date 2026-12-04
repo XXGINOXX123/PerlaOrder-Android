@@ -9,6 +9,6 @@ import com.ejemplo.perlaorder.repository.MenuRepository
 class PerlaOrderApp : Application() {
     val database by lazy { AppDatabase.obtener(this) }
     val menuRepository by lazy {
-        MenuRepository(database.platoDao(), database.pedidoDao(), RetrofitClient.api, HistorialPedidosLocal(this))
+        MenuRepository(database.platoDao(), database.pedidoDao(), RetrofitClient.api, HistorialPedidosLocal(this), this)
     }
 }

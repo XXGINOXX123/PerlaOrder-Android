@@ -18,6 +18,8 @@ data class AppConfig(
     val jwt: JwtConfig,
     val adminInicial: AdminInicial,
     val numeroDeMesas: Int,
+    /** Cuenta del mesero (rol COLABORADOR); null si PERLA_MESERO_PASSWORD no está definida. */
+    val meseroInicial: MeseroInicial? = null,
 ) {
     companion object {
         private val log = LoggerFactory.getLogger(AppConfig::class.java)
@@ -47,6 +49,9 @@ data class AppConfig(
                     contrasena = valor("PERLA_ADMIN_PASSWORD"),
                 ),
                 numeroDeMesas = valor("PERLA_MESAS")?.toIntOrNull()?.takeIf { it > 0 } ?: 20,
+                meseroInicial = valor("PERLA_MESERO_PASSWORD")?.let { clave ->
+                    MeseroInicial(usuario = valor("PERLA_MESERO_USER") ?: "mesero", contrasena = clave)
+                },
             )
         }
 
@@ -70,4 +75,8 @@ data class JwtConfig(
 
 data class AdminInicial(val usuario: String, val contrasena: String?) {
     override fun toString(): String = "AdminInicial(usuario=$usuario)"
+}
+
+data class MeseroInicial(val usuario: String, val contrasena: String) {
+    override fun toString(): String = "MeseroInicial(usuario=$usuario)"
 }

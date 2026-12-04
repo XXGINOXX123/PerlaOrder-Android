@@ -1,6 +1,13 @@
 package com.ejemplo.perlaorder.repository
 
 import android.util.Log
+import android.content.Context
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import com.ejemplo.perlaorder.data.local.SemillaCarta
 import com.ejemplo.perlaorder.data.local.HistorialPedidosLocal
 import com.ejemplo.perlaorder.data.local.dao.*
@@ -10,6 +17,9 @@ import com.ejemplo.perlaorder.data.network.dto.*
 import com.ejemplo.perlaorder.model.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.withLock
 import retrofit2.Response
 import java.io.IOException
@@ -22,11 +32,17 @@ class ErrorHttp(val codigo: Int) : Exception("El servidor respondió HTTP $codig
 /** No hay sesión del personal, o el servidor rechazó el token (HTTP 401). */
 class SesionRequerida : Exception("Se requiere iniciar sesión")
 
+/** Quién inició sesión. [rol] es el que devuelve Ktor: "ADMIN" o "COLABORADOR" (mesero). */
+data class SesionPersonal(val usuario: String, val rol: String) {
+    val esAdministrador: Boolean get() = rol == "ADMIN"
+}
+
 class MenuRepository(
     private val platoDao: PlatoDao,
     private val pedidoDao: PedidoDao,
     private val api: PerlaApiService,
-    private val historialPedidosLocal: HistorialPedidosLocal
+    private val historialPedidosLocal: HistorialPedidosLocal,
+    private val contexto: Context
 ) {
     private val cerrojoPedido = kotlinx.coroutines.sync.Mutex()
 
@@ -196,12 +212,32 @@ class MenuRepository(
 
     val haySesion: Boolean get() = tokenSesion != null
 
+    private val _sesion = MutableStateFlow<SesionPersonal?>(null)
+    /** Sesión observable por la UI (muestra «Cerrar sesión» y decide el acceso a Administración). */
+    val sesion: StateFlow<SesionPersonal?> = _sesion.asStateFlow()
+
+    /**
+     * Cierre de sesión local. El JWT es sin estado (Ktor no guarda sesiones), así que basta
+     * con olvidar el token: sin él la app ya no puede llamar a rutas protegidas.
+     */
+    fun cerrarSesion() {
+        val usuario = _sesion.value?.usuario
+        descartarSesion()
+        Log.i(TAG, "Sesión cerrada por el usuario${usuario?.let { " ($it)" } ?: ""}")
+    }
+
+    private fun descartarSesion() {
+        tokenSesion = null
+        _sesion.value = null
+    }
+
     suspend fun iniciarSesion(usuario: String, contrasena: String): Result<Unit> {
         return try {
             val respuesta = api.iniciarSesion(LoginRequest(usuario, contrasena))
             val sesion = respuesta.body()
             if (respuesta.isSuccessful && sesion != null) {           // HTTP 200
                 tokenSesion = sesion.token
+                _sesion.value = SesionPersonal(sesion.usuario, sesion.rol)
                 // Nunca se escribe el token ni la contraseña en el log.
                 Log.i(TAG, "POST /api/v1/auth/login -> HTTP ${respuesta.code()}: sesión iniciada como ${sesion.usuario} (${sesion.rol})")
                 Result.success(Unit)
@@ -218,6 +254,41 @@ class MenuRepository(
             Log.e(TAG, "POST /api/v1/auth/login -> error inesperado", e)
             Result.failure(e)
         }
+    }
+
+    /** Selecciona un archivo de la galería y lo envía SOLO a nuestro servidor Ktor. */
+    suspend fun subirFoto(uri: Uri): Result<String> {
+        val bytes = try {
+            withContext(Dispatchers.IO) {
+                contexto.contentResolver.openInputStream(uri)?.use { flujo ->
+                    val salida = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val leidos = flujo.read(buffer)
+                        if (leidos < 0) break
+                        if (salida.size() + leidos > 5 * 1024 * 1024) {
+                            throw IllegalArgumentException("La imagen supera 5 MB.")
+                        }
+                        salida.write(buffer, 0, leidos)
+                    }
+                    salida.toByteArray()
+                } ?: throw IllegalArgumentException("No se pudo abrir la fotografía seleccionada.")
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { return Result.failure(e) }
+        if (bytes.isEmpty()) return Result.failure(IllegalArgumentException("La imagen está vacía."))
+
+        // El servidor comprueba el formato real por cabecera, no confía en el nombre.
+        val tipo = contexto.contentResolver.getType(uri).orEmpty().lowercase()
+        val permitido = tipo in setOf("image/jpeg", "image/png", "image/webp", "image/jpg")
+        if (!permitido) return Result.failure(IllegalArgumentException("Elige una imagen JPG, PNG o WebP."))
+        val cuerpo = bytes.toRequestBody(tipo.toMediaType())
+        val parte = MultipartBody.Part.createFormData("foto", "plato", cuerpo)
+        val respuesta = llamarConSesion("POST /api/v1/imagenes") { autorizacion ->
+            api.subirFoto(autorizacion, parte)
+        }.getOrElse { return Result.failure(it) }
+        return respuesta.body()?.ruta?.let { Result.success(it) }
+            ?: Result.failure(IllegalStateException("El servidor no devolvió la ruta de la fotografía."))
     }
 
     // ---- Alta de platos en el servidor: POST /api/v1/platos ----
@@ -248,7 +319,7 @@ class MenuRepository(
                     Result.success(entidad)
                 }
                 respuesta.code() == 401 -> {                          // token vencido o servidor reiniciado
-                    tokenSesion = null
+                    descartarSesion()
                     Log.e(TAG, "POST /api/v1/platos -> HTTP 401 (sesión inválida o vencida)")
                     Result.failure(SesionRequerida())
                 }
@@ -312,7 +383,7 @@ class MenuRepository(
                     Result.success(respuesta)
                 }
                 respuesta.code() == 401 -> {
-                    tokenSesion = null
+                    descartarSesion()
                     Log.e(TAG, "$etiqueta -> HTTP 401 (sesión inválida o vencida)")
                     Result.failure(SesionRequerida())
                 }

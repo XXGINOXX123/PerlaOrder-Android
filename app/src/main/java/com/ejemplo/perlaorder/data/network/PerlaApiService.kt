@@ -11,6 +11,13 @@ interface PerlaApiService {
     @POST("api/v1/auth/login")             // pedir el token
     suspend fun iniciarSesion(@Body credenciales: LoginRequest): Response<LoginResponse>
 
+    @Multipart
+    @POST("api/v1/imagenes")
+    suspend fun subirFoto(
+        @Header("Authorization") autorizacion: String,
+        @Part foto: okhttp3.MultipartBody.Part
+    ): Response<ImagenSubidaDto>
+
     @POST("api/v1/platos")                 // CREATE
     suspend fun crearPlato(@Header("Authorization") autorizacion: String, @Body plato: PlatoCrearRequest): Response<PlatoDto>
 
