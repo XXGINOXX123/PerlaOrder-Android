@@ -17,6 +17,9 @@ import com.ejemplo.perlaorder.data.network.dto.*
 import com.ejemplo.perlaorder.model.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.withLock
 import retrofit2.Response
 import java.io.IOException
@@ -28,6 +31,11 @@ class ErrorHttp(val codigo: Int) : Exception("El servidor respondió HTTP $codig
 
 /** No hay sesión del personal, o el servidor rechazó el token (HTTP 401). */
 class SesionRequerida : Exception("Se requiere iniciar sesión")
+
+/** Quién inició sesión. [rol] es el que devuelve Ktor: "ADMIN" o "COLABORADOR" (mesero). */
+data class SesionPersonal(val usuario: String, val rol: String) {
+    val esAdministrador: Boolean get() = rol == "ADMIN"
+}
 
 class MenuRepository(
     private val platoDao: PlatoDao,
@@ -204,12 +212,32 @@ class MenuRepository(
 
     val haySesion: Boolean get() = tokenSesion != null
 
+    private val _sesion = MutableStateFlow<SesionPersonal?>(null)
+    /** Sesión observable por la UI (muestra «Cerrar sesión» y decide el acceso a Administración). */
+    val sesion: StateFlow<SesionPersonal?> = _sesion.asStateFlow()
+
+    /**
+     * Cierre de sesión local. El JWT es sin estado (Ktor no guarda sesiones), así que basta
+     * con olvidar el token: sin él la app ya no puede llamar a rutas protegidas.
+     */
+    fun cerrarSesion() {
+        val usuario = _sesion.value?.usuario
+        descartarSesion()
+        Log.i(TAG, "Sesión cerrada por el usuario${usuario?.let { " ($it)" } ?: ""}")
+    }
+
+    private fun descartarSesion() {
+        tokenSesion = null
+        _sesion.value = null
+    }
+
     suspend fun iniciarSesion(usuario: String, contrasena: String): Result<Unit> {
         return try {
             val respuesta = api.iniciarSesion(LoginRequest(usuario, contrasena))
             val sesion = respuesta.body()
             if (respuesta.isSuccessful && sesion != null) {           // HTTP 200
                 tokenSesion = sesion.token
+                _sesion.value = SesionPersonal(sesion.usuario, sesion.rol)
                 // Nunca se escribe el token ni la contraseña en el log.
                 Log.i(TAG, "POST /api/v1/auth/login -> HTTP ${respuesta.code()}: sesión iniciada como ${sesion.usuario} (${sesion.rol})")
                 Result.success(Unit)
@@ -291,7 +319,7 @@ class MenuRepository(
                     Result.success(entidad)
                 }
                 respuesta.code() == 401 -> {                          // token vencido o servidor reiniciado
-                    tokenSesion = null
+                    descartarSesion()
                     Log.e(TAG, "POST /api/v1/platos -> HTTP 401 (sesión inválida o vencida)")
                     Result.failure(SesionRequerida())
                 }
@@ -355,7 +383,7 @@ class MenuRepository(
                     Result.success(respuesta)
                 }
                 respuesta.code() == 401 -> {
-                    tokenSesion = null
+                    descartarSesion()
                     Log.e(TAG, "$etiqueta -> HTTP 401 (sesión inválida o vencida)")
                     Result.failure(SesionRequerida())
                 }

@@ -268,14 +268,14 @@ class MenuViewModel(private val repositorio: MenuRepository) : ViewModel() {
         _enviandoPedido.value = true
         viewModelScope.launch {
             val resultado = if (ampliacion == null) repositorio.confirmarPedido(mesa, lineas, clave)
-            else repositorio.ampliarPedido(ampliacion.id, lineas, clave)
+                else repositorio.ampliarPedido(ampliacion.id, lineas, clave)
             resultado
                 .onSuccess { id ->
                     clavePedido = null
                     _pedidoAmpliar.value = null
                     _misPedidos.value = repositorio.pedidosDelCliente()
                     _mensajePedido.value = if (ampliacion == null) "Pedido #$id confirmado correctamente."
-                    else "Productos agregados al pedido #$id. Total actualizado."
+                        else "Productos agregados al pedido #$id. Total actualizado."
                     _confirmacionesMesero.value += 1
                 }
                 .onFailure { e ->
