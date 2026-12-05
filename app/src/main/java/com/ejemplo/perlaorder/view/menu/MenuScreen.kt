@@ -64,6 +64,8 @@ fun MenuScreen(viewModel: MenuViewModel) {
     val pedidoAmpliar by viewModel.pedidoAmpliar.collectAsStateWithLifecycle()
     val listadoPedidos by viewModel.listadoPedidos.collectAsStateWithLifecycle()
     val confirmaciones by viewModel.confirmacionesMesero.collectAsStateWithLifecycle()
+    val sesion by viewModel.sesion.collectAsStateWithLifecycle()
+    var confirmarCierreSesion by remember { mutableStateOf(false) }
     var mostrarListadoPedidos by remember { mutableStateOf(false) }
     var vistaPrincipal by rememberSaveable { mutableStateOf("CLIENTE") }
     // El cliente solo consulta. El personal maneja una comanda por mesa desde su vista.
@@ -71,14 +73,29 @@ fun MenuScreen(viewModel: MenuViewModel) {
     var vistaPendiente by remember { mutableStateOf<String?>(null) }
 
     fun abrirVista(destino: String) {
-        if (destino == "CLIENTE" || viewModel.haySesionAdministrativa()) {
+        val permitido = when (destino) {
+            "CLIENTE" -> true
+            "ADMIN" -> viewModel.esAdministrador()
+            else -> viewModel.haySesionAdministrativa()      // MESERO: ADMIN o COLABORADOR
+        }
+        if (permitido) {
             vistaPrincipal = destino
             mostrarListadoPedidos = false
             pantallaMesero = "LISTADO"
             if (destino == "MESERO") viewModel.actualizarListadoPedidos()
         } else {
             vistaPendiente = destino
-            viewModel.solicitarAccesoAdministrativo()
+            if (destino == "ADMIN" && viewModel.haySesionAdministrativa()) viewModel.solicitarAccesoAdministrador()
+            else viewModel.solicitarAccesoAdministrativo()
+        }
+    }
+
+    // Si la sesión se pierde (cierre manual o HTTP 401), se vuelve a la vista Cliente.
+    LaunchedEffect(sesion) {
+        if (sesion == null && vistaPrincipal != "CLIENTE") {
+            vistaPrincipal = "CLIENTE"
+            mostrarListadoPedidos = false
+            pantallaMesero = "LISTADO"
         }
     }
 
@@ -150,7 +167,9 @@ fun MenuScreen(viewModel: MenuViewModel) {
                 pantallaMesero = "LISTADO"
                 viewModel.actualizarListadoPedidos()
             },
-            onCambiarVista = ::abrirVista
+            onCambiarVista = ::abrirVista,
+            usuarioSesion = sesion?.usuario,
+            onCerrarSesion = { confirmarCierreSesion = true }
         ) }
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
@@ -241,6 +260,31 @@ fun MenuScreen(viewModel: MenuViewModel) {
         )
     }
 
+    if (confirmarCierreSesion) {
+        val usuario = sesion?.usuario ?: "personal"
+        val hayPedidoEnCurso = vistaPrincipal == "MESERO" && pantallaMesero != "LISTADO"
+        AlertDialog(
+            onDismissRequest = { confirmarCierreSesion = false },
+            title = { Text("Cerrar sesión") },
+            text = {
+                Text(
+                    if (hayPedidoEnCurso) "¿Cerrar la sesión de $usuario? Se descartará el pedido que estás armando."
+                    else "¿Cerrar la sesión de $usuario? Para volver a Mesero o Administración tendrás que ingresar de nuevo."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmarCierreSesion = false
+                    vistaPendiente = null
+                    viewModel.cerrarSesion()            // LaunchedEffect(sesion) regresa a Cliente
+                }) { Text("Cerrar sesión") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmarCierreSesion = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
     // Diálogo de acceso: aparece cuando se intenta guardar un plato sin sesión iniciada.
     if (state.mostrarLogin) {
         DialogoLogin(
@@ -266,7 +310,9 @@ private fun Encabezado(
     pantallaMesero: String,
     ampliandoId: Long?,
     onCancelarPedido: () -> Unit,
-    onCambiarVista: (String) -> Unit
+    onCambiarVista: (String) -> Unit,
+    usuarioSesion: String?,
+    onCerrarSesion: () -> Unit
 ) {
     Column {
         Surface(color = MaterialTheme.colorScheme.primary, contentColor = Color.White) {
@@ -353,6 +399,14 @@ private fun Encabezado(
                                 colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
                                 Text("Pedidos")
                             }
+                        }
+                    }
+                    // Solo el personal ve el cierre de sesión; la vista Cliente queda limpia.
+                    if (usuarioSesion != null && vistaPrincipal != "CLIENTE") {
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = onCerrarSesion,
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                            Text("Cerrar sesión · $usuarioSesion")
                         }
                     }
                 }
