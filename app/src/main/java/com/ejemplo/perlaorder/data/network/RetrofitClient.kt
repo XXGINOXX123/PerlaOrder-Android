@@ -11,7 +11,7 @@ object RetrofitClient {
 
     // 10.0.2.2 = el "localhost" de tu PC visto desde el EMULADOR.
     // En una tablet física se usa la IP de la PC en la Wi-Fi (ej. 192.168.1.50).
-    private const val BASE_URL = "http://10.0.2.2:8080/"
+    private const val BASE_URL = "http://127.0.0.1:8080/"
 
     /** Convierte referencias internas de Ktor en URLs visibles desde esta tablet. */
     fun direccionImagen(valor: String?): String? {
